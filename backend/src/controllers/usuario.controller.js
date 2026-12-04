@@ -1,29 +1,50 @@
-// backend/src/controllers/usuario.controller.js
+
 const prisma = require("../utils/db");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
-
+const crypto = require("crypto");
 const logger = require("../utils/logger");
+const { sendEmailManual } = require("../utils/mailer");
 
-// --- 1. LOGIN (Necesario para entrar) ---
+const ROLES_PLATAFORMA = ["SUPER_ADMIN", "SOPORTE"];
+const esPlataforma = (rol) =>
+  ROLES_PLATAFORMA.includes(String(rol || "").toUpperCase());
+
 const login = async (req, res) => {
-  const { usuario, contrasena } = req.body;
-  logger.info(`Intento de login para usuario: ${usuario}`);
+  const identificador = String(req.body.usuario || "").trim();
+  const { contrasena } = req.body;
+  logger.info(`Intento de login para: ${identificador}`);
 
   try {
+    if (!identificador || !contrasena) {
+      return res
+        .status(400)
+        .json({ error: "Ingresa tu usuario/correo y contraseña" });
+    }
+
+    const esCorreo = identificador.includes("@");
     const userEncontrado = await prisma.usuarios.findUnique({
-      where: { usuario: usuario },
+      where: esCorreo
+        ? { email: identificador.toLowerCase() }
+        : { usuario: identificador },
     });
 
     if (
       !userEncontrado ||
+      !userEncontrado.contrasena ||
       !(await bcrypt.compare(contrasena, userEncontrado.contrasena))
     ) {
-      logger.warn(`Credenciales inválidas para: ${usuario}`);
+      logger.warn(`Credenciales inválidas para: ${identificador}`);
       return res.status(401).json({ error: "Credenciales inválidas" });
     }
 
-    // 🟢 NUEVO: Validar si la empresa está suspendida (SaaS)
+    if (!userEncontrado.estado) {
+      logger.warn(`Cuenta desactivada: ${identificador}`);
+      return res.status(403).json({
+        error: "Tu cuenta se encuentra desactivada. Contacta al administrador.",
+      });
+    }
+
     if (userEncontrado.id_empresa) {
       const empresa = await prisma.empresa.findUnique({
         where: { id_empresa: userEncontrado.id_empresa },
@@ -31,7 +52,7 @@ const login = async (req, res) => {
 
       if (empresa && !empresa.estado) {
         logger.warn(
-          `Intento de acceso bloqueado: Empresa suspendida para ${usuario}`,
+          `Intento de acceso bloqueado: Empresa suspendida para ${identificador}`,
         );
         return res.status(403).json({
           error: "Su empresa se encuentra suspendida. Contacte a soporte.",
@@ -39,12 +60,11 @@ const login = async (req, res) => {
       }
     }
 
-    // 🟢 MODIFICADO: Agregamos id_empresa al token
     const token = jwt.sign(
       {
         id: userEncontrado.id_usuario,
         rol: userEncontrado.rol,
-        id_empresa: userEncontrado.id_empresa, // <-- NUEVO
+        id_empresa: userEncontrado.id_empresa,
       },
       process.env.JWT_SECRET,
       { expiresIn: "8h" },
@@ -59,35 +79,30 @@ const login = async (req, res) => {
 
     const { contrasena: _, ...datosUsuario } = userEncontrado;
 
-    logger.info(`Login exitoso: ${usuario} (${userEncontrado.rol})`);
+    logger.info(`Login exitoso: ${identificador} (${userEncontrado.rol})`);
 
-    res.json({
+    return res.json({
       mensaje: "Bienvenido al Sistema 👋",
-      token: token,
+      token,
       usuario: {
         ...datosUsuario,
         solicita_reset: userEncontrado.solicita_reset,
       },
     });
   } catch (error) {
-    logger.error(`Error en login para ${usuario}: ${error.message}`);
-    res.status(500).json({ error: "Error al iniciar sesión" });
+    logger.error(`Error en login para ${identificador}: ${error.message}`);
+    return res.status(500).json({ error: "Error al iniciar sesión" });
   }
 };
 
-// 🟢 OBTENER USUARIOS CON AISLAMIENTO MULTITENANT
 const obtenerUsuarios = async (req, res) => {
   try {
-    // 🟢 Agregamos los signos de interrogación (?) para evitar crasheos si falta el dato
-    const isSoporte = req.user?.rol?.toUpperCase() === "SOPORTE";
-
-    // Condición de búsqueda
     let whereClause = {};
 
-    if (!isSoporte) {
+    if (!esPlataforma(req.user?.rol)) {
       whereClause = {
-        id_empresa: req.user?.id_empresa, // Usamos ? aquí también por seguridad
-        rol: { not: "Soporte" },
+        id_empresa: req.user?.id_empresa,
+        rol: { notIn: ["Soporte", "SOPORTE", "SUPER_ADMIN"] },
       };
     }
 
@@ -96,37 +111,40 @@ const obtenerUsuarios = async (req, res) => {
       select: {
         id_usuario: true,
         nombre: true,
+        apellidos: true,
         usuario: true,
         email: true,
         rol: true,
+        cargo: true,
+        area: true,
         estado: true,
         id_empresa: true,
+        id_sede: true,
       },
     });
 
-    res.json(usuarios);
+    return res.json(usuarios);
   } catch (error) {
     console.error(error);
-    res.status(500).json({ error: "Error al obtener usuarios" });
+    return res.status(500).json({ error: "Error al obtener usuarios" });
   }
 };
 
-// --- 3. REGISTRAR/CREAR USUARIO (Unificado) ---
-const { sendEmailManual } = require("../utils/mailer");
-const crypto = require("crypto");
-
 const registrarUsuario = async (req, res) => {
   try {
-    // Agregamos id_empresa por si SOPORTE lo envía en el body
     const {
       nombre_completo,
       nombre,
+      apellidos,
+      cargo,
+      area,
       usuario,
       password,
       contrasena,
       rol,
       email,
       id_empresa,
+      id_sede,
     } = req.body;
 
     const nombreFinal = nombre_completo || nombre;
@@ -143,14 +161,21 @@ const registrarUsuario = async (req, res) => {
       });
     }
 
-    const existe = await prisma.usuarios.findUnique({ where: { usuario } });
+    const usuarioNormalizado = String(usuario).trim();
+    const emailNormalizado = String(email).trim().toLowerCase();
+
+    const existe = await prisma.usuarios.findUnique({
+      where: { usuario: usuarioNormalizado },
+    });
     if (existe) {
       return res
         .status(400)
         .json({ error: "El nombre de usuario ya está en uso" });
     }
 
-    const existeEmail = await prisma.usuarios.findFirst({ where: { email } });
+    const existeEmail = await prisma.usuarios.findUnique({
+      where: { email: emailNormalizado },
+    });
     if (existeEmail) {
       return res.status(400).json({ error: "El correo ya está registrado" });
     }
@@ -158,86 +183,87 @@ const registrarUsuario = async (req, res) => {
     const salt = await bcrypt.genSalt(10);
     const hashContrasena = await bcrypt.hash(passOriginal, salt);
 
-    // 🟢 NUEVO: Decidir a qué empresa va el usuario
     const usuarioActual = req.user || {};
-    const empresaDestino =
-      usuarioActual.rol === "SOPORTE"
-        ? id_empresa || null // SOPORTE puede crear admins para empresas específicas
-        : usuarioActual.id_empresa; // Un Admin solo crea dentro de su empresa
+    const empresaDestino = esPlataforma(usuarioActual.rol)
+      ? id_empresa || null
+      : usuarioActual.id_empresa;
 
     const nuevoUsuario = await prisma.usuarios.create({
       data: {
-        nombre: nombreFinal,
-        usuario,
-        email,
+        nombre: String(nombreFinal).trim(),
+        apellidos: apellidos ? String(apellidos).trim() : null,
+        cargo: cargo ? String(cargo).trim() : null,
+        area: area ? String(area).trim() : null,
+        usuario: usuarioNormalizado,
+        email: emailNormalizado,
         contrasena: hashContrasena,
         rol,
         estado: true,
         solicita_reset: true,
-        id_empresa: empresaDestino, // <-- Se guarda la relación
+        id_empresa: empresaDestino,
+        id_sede: id_sede ? Number(id_sede) : null,
       },
     });
 
-    const loginUrl = `${process.env.FRONTEND_URL || "http://localhost:3000"}/login`;
+    const loginUrl = `${process.env.FRONTEND_URL || "http://localhost:3000"}/`;
     const html = `
-      <h1>Bienvenido a DoSkils, ${nombreFinal}</h1>
-      <p>Se ha creado una cuenta para ti en el sistema de capacitaciones.</p>
-      <p><strong>Usuario:</strong> ${usuario}</p>
+      <h1>Bienvenido a DoSkills, ${nombreFinal}</h1>
+      <p>Se ha creado una cuenta para ti en el sistema de gestión SST.</p>
+      <p><strong>Usuario o correo:</strong> ${usuarioNormalizado} / ${emailNormalizado}</p>
       <p><strong>Contraseña Temporal:</strong> ${passOriginal}</p>
-      <p>Por seguridad, se te pedirá cambiar tu contraseña al iniciar sesión por primera vez.</p>
-      <a href="${loginUrl}" style="background-color: #16a34a; color: white; padding: 10px 20px; text-decoration: none; border-radius: 5px; display: inline-block;">Iniciar Sesión</a>
+      <p>Por seguridad, te recomendamos cambiar tu contraseña al iniciar sesión.</p>
+      <a href="${loginUrl}" style="background-color: #2563eb; color: white; padding: 10px 20px; text-decoration: none; border-radius: 6px; display: inline-block;">Iniciar Sesión</a>
     `;
 
     await sendEmailManual(
-      email,
-      "Bienvenido a DoSkils - Tus credenciales",
+      emailNormalizado,
+      "Bienvenido a DoSkills - Tus credenciales de acceso",
       html,
     );
 
     const { contrasena: _, ...usuarioSinPass } = nuevoUsuario;
 
-    res.status(201).json({
-      mensaje: "Usuario creado con éxito y correo enviado 📧",
+    return res.status(201).json({
+      mensaje: "Usuario creado con éxito y correo enviado",
       usuario: usuarioSinPass,
     });
   } catch (error) {
     console.error(error);
-    res.status(500).json({ error: "Error al registrar usuario" });
+    return res.status(500).json({ error: "Error al registrar usuario" });
   }
 };
 
-// --- 4. ACTUALIZAR USUARIO ---
 const actualizarUsuario = async (req, res) => {
   try {
     const { id } = req.params;
     const {
       nombre_completo,
       nombre,
+      apellidos,
+      cargo,
+      area,
       usuario,
       password,
       contrasena,
       rol,
       estado,
       email,
+      id_sede,
     } = req.body;
 
-    // Normalizamos variables
     const nombreFinal = nombre_completo || nombre;
     const passFinal = password || contrasena;
 
-    // Validar campos obligatorios (La contraseña es opcional al editar)
-    // Nota: Verificamos que 'estado' no sea undefined (puede ser false)
     if (!nombreFinal || !usuario || !rol || estado === undefined) {
       return res.status(400).json({
         error: "Faltan campos obligatorios (nombre, usuario, rol, estado)",
       });
     }
 
-    const idUsuario = parseInt(id);
+    const idUsuario = parseInt(id, 10);
 
-    // Verificar si el nombre de usuario ya existe (excluyendo al propio usuario que editamos)
     const existe = await prisma.usuarios.findUnique({
-      where: { usuario: usuario },
+      where: { usuario: String(usuario).trim() },
     });
 
     if (existe && existe.id_usuario !== idUsuario) {
@@ -246,16 +272,27 @@ const actualizarUsuario = async (req, res) => {
       });
     }
 
-    // Preparar objeto de datos
     const datosActualizar = {
-      nombre: nombreFinal, // O 'nombre_completo' según tu schema
-      usuario,
-      email,
+      nombre: String(nombreFinal).trim(),
+      usuario: String(usuario).trim(),
+      email: email ? String(email).trim().toLowerCase() : undefined,
       rol,
-      estado,
+      estado: Boolean(estado),
     };
 
-    // Solo si mandaron contraseña nueva, la encriptamos y la agregamos
+    if (apellidos !== undefined) {
+      datosActualizar.apellidos = apellidos ? String(apellidos).trim() : null;
+    }
+    if (cargo !== undefined) {
+      datosActualizar.cargo = cargo ? String(cargo).trim() : null;
+    }
+    if (area !== undefined) {
+      datosActualizar.area = area ? String(area).trim() : null;
+    }
+    if (id_sede !== undefined) {
+      datosActualizar.id_sede = id_sede ? Number(id_sede) : null;
+    }
+
     if (passFinal && passFinal.trim() !== "") {
       const salt = await bcrypt.genSalt(10);
       datosActualizar.contrasena = await bcrypt.hash(passFinal, salt);
@@ -266,37 +303,33 @@ const actualizarUsuario = async (req, res) => {
       data: datosActualizar,
     });
 
-    // Quitamos el hash antes de responder
     const { contrasena: _, ...usuarioSinPass } = usuarioActualizado;
 
-    res.json({
-      mensaje: "Usuario actualizado correctamente ✅",
+    return res.json({
+      mensaje: "Usuario actualizado correctamente",
       usuario: usuarioSinPass,
     });
   } catch (error) {
     console.error(error);
-    // Error P2025 es "Record not found" en Prisma
     if (error.code === "P2025") {
       return res.status(404).json({ error: "Usuario no encontrado" });
     }
-    res.status(500).json({ error: "Error al actualizar usuario" });
+    return res.status(500).json({ error: "Error al actualizar usuario" });
   }
 };
 
-// --- 5. ELIMINAR USUARIO (Con protección de Integridad y Aislamiento SaaS) ---
 const eliminarUsuario = async (req, res) => {
   try {
     const { id } = req.params;
+    const idActual = req.user.id || req.user.id_usuario;
 
-    // 🟢 SEGURIDAD 1: No eliminarse a sí mismo
-    if (Number(id) === req.user.id_usuario) {
+    if (Number(id) === Number(idActual)) {
       return res
         .status(400)
         .json({ error: "No puedes eliminar tu propia cuenta." });
     }
 
-    // 🟢 SEGURIDAD 2: Aislamiento Multitenant
-    if (String(req.user.rol).toUpperCase() !== "SOPORTE") {
+    if (!esPlataforma(req.user.rol)) {
       const targetUser = await prisma.usuarios.findUnique({
         where: { id_usuario: Number(id) },
       });
@@ -308,35 +341,30 @@ const eliminarUsuario = async (req, res) => {
     }
 
     await prisma.usuarios.delete({
-      where: { id_usuario: parseInt(id) },
+      where: { id_usuario: parseInt(id, 10) },
     });
 
-    res.json({ mensaje: "Usuario eliminado correctamente 🗑️" });
+    return res.json({ mensaje: "Usuario eliminado correctamente" });
   } catch (error) {
     console.error(error);
-    // Error P2003: Fallo de restricción de clave foránea (El usuario tiene datos relacionados)
     if (error.code === "P2003") {
       return res.status(400).json({
         error:
           "No se puede eliminar: El usuario tiene capacitaciones o registros asociados. Sugerencia: Cambie su estado a 'Inactivo'.",
       });
     }
-    // Error P2025: No encontrado
     if (error.code === "P2025") {
       return res.status(404).json({ error: "Usuario no encontrado" });
     }
-    res.status(500).json({ error: "Error al eliminar usuario" });
+    return res.status(500).json({ error: "Error al eliminar usuario" });
   }
 };
 
-// --- OBTENER SOLICITUDES RESET (Con Aislamiento SaaS) ---
 const obtenerSolicitudesReset = async (req, res) => {
   try {
-    // 🟢 SEGURIDAD: Cada admin solo ve las alertas de SU empresa
-    const isSoporte = String(req.user.rol).toUpperCase() === "SOPORTE";
     const whereClause = { solicita_reset: true };
 
-    if (!isSoporte) {
+    if (!esPlataforma(req.user.rol)) {
       whereClause.id_empresa = req.user.id_empresa;
     }
 
@@ -344,65 +372,58 @@ const obtenerSolicitudesReset = async (req, res) => {
       where: whereClause,
       select: {
         id_usuario: true,
-        usuario: true, // Este es el DNI o Username
+        usuario: true,
         nombre: true,
         rol: true,
-        fecha_creacion: true, // Opcional si tienes fecha
+        fecha_creacion: true,
       },
     });
-    res.json(usuarios);
+    return res.json(usuarios);
   } catch (error) {
-    console.error("❌ Error en obtenerSolicitudesReset:", error);
-    res.status(500).json({ error: "Error al cargar alertas" });
+    console.error("Error en obtenerSolicitudesReset:", error);
+    return res.status(500).json({ error: "Error al cargar alertas" });
   }
 };
 
-// --- RESETEAR CONTRASEÑA (Con Aislamiento SaaS) ---
 const resetearContrasena = async (req, res) => {
   try {
     const { id } = req.params;
     const { nuevaContrasena } = req.body;
 
-    // Buscamos al usuario
     const user = await prisma.usuarios.findUnique({
       where: { id_usuario: Number(id) },
     });
 
-    if (!user) return res.status(404).json({ error: "Usuario no encontrado" });
+    if (!user) {
+      return res.status(404).json({ error: "Usuario no encontrado" });
+    }
 
-    // 🟢 SEGURIDAD: Evitar que un admin le resetee la clave a alguien de otra empresa
-    if (
-      String(req.user.rol).toUpperCase() !== "SOPORTE" &&
-      user.id_empresa !== req.user.id_empresa
-    ) {
+    if (!esPlataforma(req.user.rol) && user.id_empresa !== req.user.id_empresa) {
       return res.status(403).json({
         error: "Acceso denegado: El usuario pertenece a otra empresa.",
       });
     }
 
-    // DECISIÓN: ¿Usamos la que escribió el admin o el Username/DNI?
     const passFinal =
       nuevaContrasena && nuevaContrasena.trim() !== ""
         ? nuevaContrasena
         : user.usuario;
 
-    // Encriptamos
     const salt = await bcrypt.genSalt(10);
     const hash = await bcrypt.hash(passFinal, salt);
 
-    // Actualizamos
     await prisma.usuarios.update({
       where: { id_usuario: Number(id) },
       data: {
         contrasena: hash,
-        solicita_reset: false, // Apagamos la alerta
+        solicita_reset: false,
       },
     });
 
-    res.json({ message: `Contraseña actualizada correctamente.` });
+    return res.json({ message: "Contraseña actualizada correctamente." });
   } catch (error) {
     console.error(error);
-    res.status(500).json({ error: "Error al resetear contraseña" });
+    return res.status(500).json({ error: "Error al resetear contraseña" });
   }
 };
 

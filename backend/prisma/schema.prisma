@@ -7,251 +7,396 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
-// --------------------------------------
-// 1. CONFIGURACIÓN DE LA EMPRESA
-// --------------------------------------
 model empresa {
-  id_empresa          Int      @id @default(autoincrement())
-  nombre              String   @db.VarChar(100)
-  ruc                 String   @db.VarChar(20)
-  direccion_principal String   @default("Sede Principal") @db.VarChar(150)
-  
-  sedes_adicionales   Json?    // Guardará un arreglo ["Sede Olmos", "Fundo X", "Planta Y"]
-
-  actividad_economica String   @db.VarChar(50)
-  codigo_formato      String   @db.VarChar(20)
-  revision_actual     String   @db.VarChar(10)
-  estado              Boolean  @default(true)
-  fecha_registro      DateTime @default(now()) 
-  
-  logo_url            String?  @db.Text
-  color_principal     String?  @default("#1f2937") @db.VarChar(20)
-
-  bot_activo          Boolean  @default(false)
-  bot_interno_activo  Boolean  @default(false)
-
-  usuarios            usuarios[]
+  id_empresa          Int              @id @default(autoincrement())
+  nombre              String           @db.VarChar(100)
+  ruc                 String           @db.VarChar(20)
+  numero_sedes        String?          @db.VarChar(20)
+  ciiu_seccion        String?          @db.VarChar(10)
+  ciiu_division       String?          @db.VarChar(10)
+  ciiu_actividad      String?          @db.VarChar(10)
+  direccion_principal String           @default("Sede Principal") @db.VarChar(150)
+  sedes_adicionales   Json?
+  actividad_economica String           @db.VarChar(50)
+  codigo_formato      String           @db.VarChar(20)
+  revision_actual     String           @db.VarChar(10)
+  estado              Boolean          @default(true)
+  fecha_registro      DateTime         @default(now())
+  logo_url            String?          @db.Text
+  color_principal     String?          @default("#1f2937") @db.VarChar(20)
+  bot_activo          Boolean          @default(false)
+  bot_interno_activo  Boolean          @default(false)
   capacitaciones      capacitaciones[]
   trabajadores        trabajadores[]
-  planes_anuales      PlanAnual[]
-  notificaciones      Notificacion[]
+  notificacion        notificacion[]
+  plananual           plananual[]
+  sede                sede[]
+  usuarios            usuarios[]
 }
 
-// --------------------------------------
-// 2. USUARIOS DEL SISTEMA
-// --------------------------------------
 model usuarios {
-  id_usuario      Int       @id @default(autoincrement())
-  id_empresa      Int?      // 🟢 NUEVO: Nullable para SOPORTE, obligatorio para el resto
-  nombre          String    @db.VarChar(100)
-  usuario         String    @unique @db.VarChar(50)
-  email           String?   @unique @db.VarChar(150)
-  contrasena      String?   @db.VarChar(255)
-  rol             String    @db.VarChar(30) // Ej: "SOPORTE", "ADMIN", "AUDITOR"
-  estado          Boolean   @default(true)
-  fecha_creacion  DateTime  @default(now())
-  solicita_reset  Boolean   @default(false)
-  
-  reset_token     String?   @db.VarChar(255)
-  reset_token_exp DateTime?
+  id_usuario            Int                     @id @default(autoincrement())
+  id_empresa            Int?
+  nombre                String                  @db.VarChar(100)
+  apellidos             String?                 @db.VarChar(150)
+  cargo                 String?                 @db.VarChar(100)
+  area                  String?                 @db.VarChar(100)
+  usuario               String                  @unique @db.VarChar(50)
+  email                 String?                 @unique @db.VarChar(150)
+  contrasena            String?                 @db.VarChar(255)
+  rol                   String                  @db.VarChar(30)
+  id_sede               Int?
+  id_alcance            Int?
+  estado                Boolean                 @default(true)
+  fecha_creacion        DateTime                @default(now())
+  solicita_reset        Boolean                 @default(false)
+  reset_token           String?                 @db.VarChar(255)
+  reset_token_exp       DateTime?
+  capacitaciones        capacitaciones[]
+  observacion_auditoria observacion_auditoria[]
+  alcance               alcance?                @relation(fields: [id_alcance], references: [id_alcance])
+  empresa               empresa?                @relation(fields: [id_empresa], references: [id_empresa], onDelete: Cascade)
+  sede                  sede?                   @relation(fields: [id_sede], references: [id_sede])
 
-  empresa         empresa?  @relation(fields: [id_empresa], references: [id_empresa], onDelete: Cascade)
-  capacitaciones  capacitaciones[]
+  @@index([id_alcance], map: "usuarios_id_alcance_fkey")
+  @@index([id_empresa], map: "usuarios_id_empresa_fkey")
+  @@index([id_sede], map: "usuarios_id_sede_fkey")
 }
 
-// --------------------------------------
-// 3. CAPACITACIONES
-// --------------------------------------
 model capacitaciones {
-  id_capacitacion       Int      @id @default(autoincrement())
-  id_empresa            Int      @default(1) // 🟢 NUEVO: Conectado a la empresa
-  codigo_acta           String   @unique @db.VarChar(50)
-  
-  tema_principal        String   @db.VarChar(255)
-  temario               String?  @db.Text
-  objetivo              String?  @db.Text
-  area_objetivo         String?  @db.VarChar(255)
+  id_capacitacion         Int                     @id @default(autoincrement())
+  id_empresa              Int                     @default(1)
+  codigo_acta             String                  @unique @db.VarChar(50)
+  id_sesion               Int?
+  estado                  String                  @default("BORRADOR") @db.VarChar(20)
+  tiempo_empleado         Int                     @default(0)
+  tema_principal          String                  @db.VarChar(255)
+  temario                 String?                 @db.Text
+  objetivo                String?                 @db.Text
+  area_objetivo           String?                 @db.VarChar(255)
+  sede_empresa            String                  @db.VarChar(20)
+  total_hombres           Int?                    @default(0)
+  total_mujeres           Int?                    @default(0)
+  total_trabajadores      Int?                    @default(0)
+  actividad               String                  @db.VarChar(50)
+  origen                  String?                 @db.VarChar(50)
+  accion_correctiva       String                  @db.VarChar(10)
+  modalidad               String                  @db.VarChar(20)
+  categoria               String                  @db.VarChar(100)
+  estandares              String?                 @db.VarChar(255)
+  norma_referencia        String?                 @db.Text
+  centros                 String                  @db.VarChar(100)
+  fecha                   DateTime                @db.Date
+  hora_inicio             DateTime                @db.Time(0)
+  hora_termino            DateTime                @db.Time(0)
+  total_horas             String                  @db.VarChar(50)
+  expositor_nombre        String                  @db.VarChar(150)
+  expositor_dni           String                  @db.VarChar(20)
+  expositor_firma         String?                 @db.Text
+  institucion_procedencia String?                 @db.VarChar(150)
+  revision_usada          String?                 @db.VarChar(10)
+  creado_por              Int
+  fecha_registro          DateTime                @default(now())
+  plan_sesion             plan_sesion?            @relation(fields: [id_sesion], references: [id_sesion], map: "capacitacion_id_sesion_fkey")
+  usuarios                usuarios                @relation(fields: [creado_por], references: [id_usuario])
+  empresa                 empresa                 @relation(fields: [id_empresa], references: [id_empresa], onDelete: Cascade)
+  documentos              documentos[]
+  enlace_participante     enlace_participante[]
+  evaluacion              evaluacion[]
+  observacion_auditoria   observacion_auditoria[]
+  participantes           participantes[]
 
-  sede_empresa          String   @db.VarChar(20) 
-  
-  total_hombres         Int?     @default(0)
-  total_mujeres         Int?     @default(0)
-  total_trabajadores    Int?     @default(0)
-
-  actividad             String   @db.VarChar(50) 
-  accion_correctiva     String   @db.VarChar(10)
-  modalidad             String   @db.VarChar(20)
-  categoria             String   @db.VarChar(100)
-  centros               String   @db.VarChar(100)
-
-  fecha                 DateTime @db.Date
-  hora_inicio           DateTime @db.Time
-  hora_termino          DateTime @db.Time
-  total_horas           String   @db.VarChar(50)
-
-  expositor_nombre      String   @db.VarChar(150)
-  expositor_dni         String   @db.VarChar(20)  
-  expositor_firma       String?  @db.Text
-  institucion_procedencia String? @db.VarChar(150)
-  
-  revision_usada        String?  @db.VarChar(10)
-  creado_por            Int
-  fecha_registro        DateTime @default(now())
-
-  empresa               empresa  @relation(fields: [id_empresa], references: [id_empresa], onDelete: Cascade)
-  usuarios              usuarios @relation(fields: [creado_por], references: [id_usuario])
-  participantes         participantes[]
-  documentos            documentos[]
-  evaluaciones          Evaluacion[]
+  @@index([id_sesion], map: "capacitacion_id_sesion_fkey")
+  @@index([creado_por], map: "capacitaciones_creado_por_fkey")
+  @@index([id_empresa], map: "capacitaciones_id_empresa_fkey")
 }
 
-// --------------------------------------
-// 4. PARTICIPANTES
-// --------------------------------------
 model participantes {
-  id_participante   Int    @id @default(autoincrement())
+  id_participante   Int            @id @default(autoincrement())
   id_capacitacion   Int
-  
-  numero            Int    
-  dni               String @db.VarChar(20)
-  area              String @db.VarChar(100)
-  cargo             String @db.VarChar(100)
-  apellidos_nombres String @db.VarChar(255)
-  firma_url         String? @db.Text
-  
-  genero            String? @db.VarChar(10)
-  condicion         String? @db.VarChar(50)
-
+  numero            Int
+  dni               String         @db.VarChar(20)
+  area              String         @db.VarChar(100)
+  cargo             String         @db.VarChar(100)
+  apellidos_nombres String         @db.VarChar(255)
+  firma_url         String?        @db.Text
+  genero            String?        @db.VarChar(10)
+  condicion         String?        @db.VarChar(50)
   capacitaciones    capacitaciones @relation(fields: [id_capacitacion], references: [id_capacitacion], onDelete: Cascade)
+
+  @@index([id_capacitacion], map: "participantes_id_capacitacion_fkey")
 }
 
-// --------------------------------------
-// 5. DOCUMENTOS
-// --------------------------------------
 model documentos {
-  id_documento    Int      @id @default(autoincrement())
+  id_documento    Int            @id @default(autoincrement())
   id_capacitacion Int
-  tipo            String   @db.VarChar(50) 
-  url             String   @db.Text 
-  nombre_archivo  String?  @db.VarChar(255) 
-  path_storage    String?  @db.VarChar(500) 
-  fecha_generado  DateTime @default(now())
-
+  tipo            String         @db.VarChar(50)
+  url             String         @db.Text
+  nombre_archivo  String?        @db.VarChar(255)
+  path_storage    String?        @db.VarChar(500)
+  fecha_generado  DateTime       @default(now())
   capacitaciones  capacitaciones @relation(fields: [id_capacitacion], references: [id_capacitacion], onDelete: Cascade)
+
+  @@index([id_capacitacion], map: "documentos_id_capacitacion_fkey")
 }
 
-// --------------------------------------
-// 6. MAESTRO DE TRABAJADORES
-// --------------------------------------
 model trabajadores {
-  id_trabajador      Int     @id @default(autoincrement())
-  id_empresa         Int     @default(1) // 🟢 NUEVO: Conectado a la empresa
-  dni                String  @unique @db.VarChar(20)
-  nombres            String  @db.VarChar(150)
-  apellidos          String  @db.VarChar(150)
-  genero             String  @db.VarChar(10)
-  area               String  @db.VarChar(100)
-  cargo              String  @db.VarChar(100)
-  firma_url          String? @db.Text 
-  categoria          String? @default("") 
-  estado             Boolean @default(true)
+  id_trabajador    Int       @id @default(autoincrement())
+  id_empresa       Int       @default(1)
+  dni              String    @unique @db.VarChar(20)
+  nombres          String    @db.VarChar(150)
+  apellido_paterno String?   @db.VarChar(100)
+  apellido_materno String?   @db.VarChar(100)
+  apellidos        String    @db.VarChar(150)
+  genero           String    @db.VarChar(10)
+  area             String    @db.VarChar(100)
+  subarea          String?   @db.VarChar(100)
+  fecha_nacimiento DateTime? @db.Date
+  fecha_ingreso    DateTime? @db.Date
+  fecha_cese       DateTime? @db.Date
+  grupos           Json?
+  id_sede          Int?
+  id_alcance       Int?
+  anio             Int?
+  cargo            String    @db.VarChar(100)
+  firma_url        String?   @db.Text
+  categoria        String?   @default("")
+  estado           Boolean   @default(true)
+  empresa          empresa   @relation(fields: [id_empresa], references: [id_empresa], onDelete: Cascade)
+  alcance          alcance?  @relation(fields: [id_alcance], references: [id_alcance], map: "trabajador_id_alcance_fkey")
+  sede             sede?     @relation(fields: [id_sede], references: [id_sede], map: "trabajador_id_sede_fkey")
 
-  empresa            empresa @relation(fields: [id_empresa], references: [id_empresa], onDelete: Cascade)
-
-  @@map("maestro_trabajadores") 
+  @@index([id_empresa], map: "maestro_trabajadores_id_empresa_fkey")
+  @@index([id_alcance], map: "trabajador_id_alcance_fkey")
+  @@index([id_sede], map: "trabajador_id_sede_fkey")
+  @@map("maestro_trabajadores")
 }
 
-// --------------------------------------
-// 7. PLAN ANUAL
-// --------------------------------------
-model PlanAnual {
-  id_plan           Int      @id @default(autoincrement())
-  id_empresa        Int      @default(1) // 🟢 NUEVO: Conectado a la empresa
-  tema              String   @db.VarChar(255)
-  objetivo          String?  @db.Text
-  temario           String?  @db.Text
-  areas_objetivo    String   @db.VarChar(255)
-  categoria         String?
-  mes_programado    String?  @db.VarChar(50)
-  clasificacion     String?  @db.VarChar(100)
-  creado_en         DateTime @default(now())
-
-  empresa           empresa  @relation(fields: [id_empresa], references: [id_empresa], onDelete: Cascade)
-}
-
-// --------------------------------------
-// 8. MÓDULO DE EVALUACIONES (PRE/POST TEST)
-// --------------------------------------
-model Evaluacion {
-  id_evaluacion   Int      @id @default(autoincrement())
-  id_capacitacion Int
-  tipo            String   
-  titulo          String   
-  estado          Boolean  @default(true) 
-  fecha_cierre    DateTime? 
-  creado_en       DateTime @default(now())
-
-  capacitacion    capacitaciones @relation(fields: [id_capacitacion], references: [id_capacitacion], onDelete: Cascade)
-  preguntas       Pregunta[]
-  intentos        IntentoEvaluacion[]
-}
-
-model Pregunta {
-  id_pregunta     Int      @id @default(autoincrement())
-  id_evaluacion   Int
-  enunciado       String   @db.Text 
-  puntos          Int      @default(4) 
-  
-  evaluacion      Evaluacion @relation(fields: [id_evaluacion], references: [id_evaluacion], onDelete: Cascade)
-  opciones        Opcion[]
-}
-
-model Opcion {
-  id_opcion       Int      @id @default(autoincrement())
-  id_pregunta     Int
-  texto           String   
-  es_correcta     Boolean  @default(false)
-
-  pregunta        Pregunta @relation(fields: [id_pregunta], references: [id_pregunta], onDelete: Cascade)
-}
-
-model IntentoEvaluacion {
-  id_intento      Int      @id @default(autoincrement())
-  id_evaluacion   Int
-  dni_trabajador  String   
-  nombre_completo String?  
-  nota            Int      
-  respuestas_json String?  @db.Text 
-  fecha_intento   DateTime @default(now())
-
-  evaluacion      Evaluacion @relation(fields: [id_evaluacion], references: [id_evaluacion], onDelete: Cascade)
-}
-
-// --------------------------------------
-// 9. SOLICITUDES DE CONTACTO
-// --------------------------------------
 model solicitudes_contacto {
-  id_solicitud   Int      @id @default(autoincrement())
-  nombre         String   @db.VarChar(100)
-  empresa        String   @db.VarChar(100)
-  email          String   @db.VarChar(150)
-  telefono       String   @db.VarChar(30)
-  mensaje        String   @db.Text
-  fecha_envio    DateTime @default(now())
-  estado         String   @default("Pendiente") 
+  id_solicitud Int      @id @default(autoincrement())
+  nombre       String   @db.VarChar(100)
+  empresa      String   @db.VarChar(100)
+  email        String   @db.VarChar(150)
+  telefono     String   @db.VarChar(30)
+  mensaje      String   @db.Text
+  fecha_envio  DateTime @default(now())
+  estado       String   @default("Pendiente")
 }
 
-// --------------------------------------
-// 10. NOTIFICACIONES ADMIN
-// --------------------------------------
-model Notificacion {
-  id              Int      @id @default(autoincrement())
-  id_empresa      Int      @default(1) // 🟢 NUEVO: Conectado a la empresa
-  mensaje         String   @db.Text
-  tipo            String   
-  leida           Boolean  @default(false)
-  fecha_creacion  DateTime @default(now())
-  url_destino     String?  
+model alcance {
+  id_alcance           Int               @id @default(autoincrement())
+  id_sede              Int
+  tipo                 String            @db.VarChar(50)
+  nombre               String            @db.VarChar(150)
+  descripcion          String?           @db.Text
+  activo               Boolean           @default(true)
+  sede                 sede              @relation(fields: [id_sede], references: [id_sede], onDelete: Cascade)
+  alcance_periodo      alcance_periodo[]
+  maestro_trabajadores trabajadores[]
+  plan_tema            plan_tema[]
+  usuarios             usuarios[]
 
-  empresa         empresa  @relation(fields: [id_empresa], references: [id_empresa], onDelete: Cascade)
+  @@index([id_sede], map: "alcance_id_sede_fkey")
+}
+
+model alcance_periodo {
+  id_periodo   Int      @id @default(autoincrement())
+  id_alcance   Int
+  anio         Int
+  fecha_inicio DateTime @db.Date
+  fecha_fin    DateTime @db.Date
+  estado       String   @default("Activo") @db.VarChar(20)
+  alcance      alcance  @relation(fields: [id_alcance], references: [id_alcance], onDelete: Cascade, map: "periodo_id_alcance_fkey")
+
+  @@index([id_alcance], map: "periodo_id_alcance_fkey")
+}
+
+model enlace_participante {
+  id_enlace       Int            @id @default(autoincrement())
+  id_capacitacion Int
+  token           String         @unique(map: "enlace_token_key") @db.VarChar(100)
+  expira_en       DateTime       @db.DateTime(0)
+  activo          Boolean        @default(true)
+  capacitaciones  capacitaciones @relation(fields: [id_capacitacion], references: [id_capacitacion], onDelete: Cascade, map: "enlace_id_capacitacion_fkey")
+
+  @@index([id_capacitacion], map: "enlace_id_capacitacion_fkey")
+}
+
+model evaluacion {
+  id_evaluacion     Int                 @id @default(autoincrement())
+  id_capacitacion   Int
+  tipo              String
+  titulo            String
+  estado            Boolean             @default(true)
+  fecha_cierre      DateTime?
+  creado_en         DateTime            @default(now())
+  capacitaciones    capacitaciones      @relation(fields: [id_capacitacion], references: [id_capacitacion], onDelete: Cascade, map: "Evaluacion_id_capacitacion_fkey")
+  intentoevaluacion intentoevaluacion[]
+  pregunta          pregunta[]
+
+  @@index([id_capacitacion], map: "Evaluacion_id_capacitacion_fkey")
+}
+
+model intentoevaluacion {
+  id_intento      Int        @id @default(autoincrement())
+  id_evaluacion   Int
+  dni_trabajador  String
+  nombre_completo String?
+  nota            Int
+  respuestas_json String?    @db.Text
+  fecha_intento   DateTime   @default(now())
+  evaluacion      evaluacion @relation(fields: [id_evaluacion], references: [id_evaluacion], onDelete: Cascade, map: "IntentoEvaluacion_id_evaluacion_fkey")
+
+  @@index([id_evaluacion], map: "IntentoEvaluacion_id_evaluacion_fkey")
+}
+
+model notificacion {
+  id             Int      @id @default(autoincrement())
+  id_empresa     Int      @default(1)
+  mensaje        String   @db.Text
+  tipo           String
+  leida          Boolean  @default(false)
+  fecha_creacion DateTime @default(now())
+  url_destino    String?
+  empresa        empresa  @relation(fields: [id_empresa], references: [id_empresa], onDelete: Cascade, map: "Notificacion_id_empresa_fkey")
+
+  @@index([id_empresa], map: "Notificacion_id_empresa_fkey")
+}
+
+model observacion_auditoria {
+  id_observacion    Int            @id @default(autoincrement())
+  id_capacitacion   Int
+  id_auditor        Int
+  texto_observacion String         @db.Text
+  fecha_registro    DateTime       @default(now())
+  usuarios          usuarios       @relation(fields: [id_auditor], references: [id_usuario], onDelete: Cascade, map: "observacion_id_auditor_fkey")
+  capacitaciones    capacitaciones @relation(fields: [id_capacitacion], references: [id_capacitacion], onDelete: Cascade, map: "observacion_id_capacitacion_fkey")
+
+  @@index([id_auditor], map: "observacion_id_auditor_fkey")
+  @@index([id_capacitacion], map: "observacion_id_capacitacion_fkey")
+}
+
+model opcion {
+  id_opcion   Int      @id @default(autoincrement())
+  id_pregunta Int
+  texto       String
+  es_correcta Boolean  @default(false)
+  pregunta    pregunta @relation(fields: [id_pregunta], references: [id_pregunta], onDelete: Cascade, map: "Opcion_id_pregunta_fkey")
+
+  @@index([id_pregunta], map: "Opcion_id_pregunta_fkey")
+}
+
+model plan_sesion {
+  id_sesion        Int              @id @default(autoincrement())
+  id_tema          Int
+  fecha_programada DateTime         @db.Date
+  responsable      String?          @db.VarChar(150)
+  capacitaciones   capacitaciones[]
+  plan_tema        plan_tema        @relation(fields: [id_tema], references: [id_tema], onDelete: Cascade, map: "sesion_id_tema_fkey")
+
+  @@index([id_tema], map: "sesion_id_tema_fkey")
+}
+
+model plan_tema {
+  id_tema          Int                @id @default(autoincrement())
+  id_alcance       Int
+  anio             Int
+  tema             String             @db.VarChar(255)
+  origen           String             @db.VarChar(50)
+  tipo             String             @db.VarChar(50)
+  estandares       String?            @db.VarChar(255)
+  plan_sesion      plan_sesion[]
+  alcance          alcance            @relation(fields: [id_alcance], references: [id_alcance], onDelete: Cascade, map: "tema_id_alcance_fkey")
+  plan_tema_filtro plan_tema_filtro[]
+
+  @@index([id_alcance], map: "tema_id_alcance_fkey")
+}
+
+model plan_tema_filtro {
+  id_filtro   Int       @id @default(autoincrement())
+  id_tema     Int
+  tipo_filtro String    @db.VarChar(50)
+  valor       String    @db.VarChar(100)
+  plan_tema   plan_tema @relation(fields: [id_tema], references: [id_tema], onDelete: Cascade, map: "filtro_id_tema_fkey")
+
+  @@index([id_tema], map: "filtro_id_tema_fkey")
+}
+
+model plananual {
+  id_plan        Int      @id @default(autoincrement())
+  id_empresa     Int      @default(1)
+  tema           String   @db.VarChar(255)
+  objetivo       String?  @db.Text
+  temario        String?  @db.Text
+  areas_objetivo String   @db.VarChar(255)
+  categoria      String?
+  mes_programado String?  @db.VarChar(50)
+  clasificacion  String?  @db.VarChar(100)
+  creado_en      DateTime @default(now())
+  empresa        empresa  @relation(fields: [id_empresa], references: [id_empresa], onDelete: Cascade, map: "PlanAnual_id_empresa_fkey")
+
+  @@index([id_empresa], map: "PlanAnual_id_empresa_fkey")
+}
+
+model pregunta {
+  id_pregunta   Int        @id @default(autoincrement())
+  id_evaluacion Int
+  enunciado     String     @db.Text
+  puntos        Int        @default(4)
+  opcion        opcion[]
+  evaluacion    evaluacion @relation(fields: [id_evaluacion], references: [id_evaluacion], onDelete: Cascade, map: "Pregunta_id_evaluacion_fkey")
+
+  @@index([id_evaluacion], map: "Pregunta_id_evaluacion_fkey")
+}
+
+model sede {
+  id_sede              Int            @id @default(autoincrement())
+  id_empresa           Int
+  nombre               String         @db.VarChar(150)
+  departamento         String         @db.VarChar(100)
+  provincia            String         @db.VarChar(100)
+  distrito             String         @db.VarChar(100)
+  direccion            String?        @db.VarChar(200)
+  es_principal         Boolean        @default(false)
+  alcance              alcance[]
+  maestro_trabajadores trabajadores[]
+  empresa              empresa        @relation(fields: [id_empresa], references: [id_empresa], onDelete: Cascade)
+  usuarios             usuarios[]
+
+  @@index([id_empresa], map: "sede_id_empresa_fkey")
+}
+
+model verificacion_registro {
+  id_verificacion Int      @id @default(autoincrement())
+  correo          String   @db.VarChar(150)
+  codigo_hash     String   @db.VarChar(255)
+  intentos        Int      @default(0)
+  expira_en       DateTime @db.DateTime(0)
+  usado           Boolean  @default(false)
+}
+
+model catalogo_ciiu {
+  codigo          String  @id @db.VarChar(10)
+  grupo           String  @db.VarChar(10)
+  nombre          String  @db.VarChar(255)
+  division_codigo String  @db.VarChar(10)
+  division_nombre String  @db.VarChar(255)
+  seccion_codigo  String  @db.VarChar(5)
+  seccion_nombre  String  @db.VarChar(255)
+  activo          Boolean @default(true)
+
+  @@index([division_codigo], map: "idx_ciiu_division")
+  @@index([nombre], map: "idx_ciiu_nombre")
+  @@index([seccion_codigo], map: "idx_ciiu_seccion")
+}
+
+model catalogo_ubigeo {
+  ubigeo       String  @id @db.VarChar(6)
+  departamento String  @db.VarChar(100)
+  provincia    String  @db.VarChar(100)
+  distrito     String  @db.VarChar(100)
+  activo       Boolean @default(true)
+
+  @@index([departamento], map: "idx_ubigeo_dep")
+  @@index([departamento, provincia], map: "idx_ubigeo_prov")
 }

@@ -1,8 +1,6 @@
-// backend/src/routes/auth.routes.js
 const { Router } = require("express");
 const router = Router();
 
-// 🟢 1. Importamos el middleware con un ALIAS para evitar el conflicto
 const {
   verificarToken: authMiddleware,
 } = require("../middlewares/auth.middleware");
@@ -13,19 +11,27 @@ const {
   invitarUsuario,
   restablecerConToken,
   verificarToken,
+  registroPublico,
+  confirmarRegistro,
 } = require("../controllers/auth.controller");
 const validate = require("../middlewares/validate");
 const { loginSchema } = require("../schemas/auth.schema");
 
-// Rutas
 router.post("/login", validate(loginSchema), login);
+
+// Recuperación y restablecimiento de contraseña
 router.post("/recuperar", solicitarRecuperacion);
+router.post("/solicitar-recuperacion", solicitarRecuperacion);
 
-// 🟢 2. Usamos el ALIAS (authMiddleware) para proteger la ruta
-router.post("/invitar", authMiddleware, invitarUsuario);
-
-// 3. Esta sigue usando el del controlador normalmente
 router.get("/verificar-token", verificarToken);
 router.post("/reset-password", restablecerConToken);
+router.post("/restablecer-con-token", restablecerConToken);
+
+// Registro público con verificación OTP
+router.post("/registro-publico", registroPublico);
+router.post("/confirmar-registro", confirmarRegistro);
+
+// Invitación de usuarios
+router.post("/invitar", authMiddleware, invitarUsuario);
 
 module.exports = router;

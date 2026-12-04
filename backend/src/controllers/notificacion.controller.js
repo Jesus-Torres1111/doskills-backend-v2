@@ -1,8 +1,6 @@
-// backend/src/controllers/notificacion.controller.js
-const { PrismaClient } = require("@prisma/client");
-const prisma = new PrismaClient();
 
-// Obtener las notificaciones más recientes (Blindado para SaaS Multi-tenant)
+const prisma = require("../utils/db");
+
 const getNotificaciones = async (req, res) => {
   try {
     const isSoporte = String(req.user?.rol).toUpperCase() === "SOPORTE";
@@ -30,7 +28,6 @@ const getNotificaciones = async (req, res) => {
   }
 };
 
-// 🟢 Marcar una sola como leída
 const marcarComoLeida = async (req, res) => {
   try {
     const { id } = req.params;
@@ -39,7 +36,6 @@ const marcarComoLeida = async (req, res) => {
       return res.status(400).json({ error: "ID de notificación inválido" });
     }
 
-    // 🟢 CORRECCIÓN: El campo en Prisma es 'id'
     const notificacion = await prisma.notificacion.findUnique({
       where: { id: Number(id) },
     });
@@ -52,7 +48,6 @@ const marcarComoLeida = async (req, res) => {
       return res.status(403).json({ error: "Acceso denegado" });
     }
 
-    // 🟢 CORRECCIÓN: El campo en Prisma es 'id'
     await prisma.notificacion.update({
       where: { id: Number(id) },
       data: { leida: true },
@@ -65,12 +60,10 @@ const marcarComoLeida = async (req, res) => {
   }
 };
 
-// 🟢 Marcar TODAS como leídas (Blindado para SaaS Multi-tenant)
 const marcarTodasComoLeidas = async (req, res) => {
   try {
     const isSoporte = String(req.user?.rol).toUpperCase() === "SOPORTE";
 
-    // 🛡️ SEGURIDAD SAAS: Solo marcamos las de SU empresa
     const whereClause = isSoporte
       ? { leida: false }
       : { id_empresa: req.user.id_empresa, leida: false };

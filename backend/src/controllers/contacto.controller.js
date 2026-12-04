@@ -1,20 +1,15 @@
-// backend/src/controllers/contacto.controller.js
-const { PrismaClient } = require("@prisma/client");
-const prisma = new PrismaClient();
+const prisma = require('../utils/db');
 
-// 🟢 1. RECIBIR DATOS DE LA LANDING PAGE (Público)
 const crearSolicitud = async (req, res) => {
   try {
     const { nombre, empresa, telefono, email, mensaje } = req.body;
 
-    // Validación básica para que no envíen formularios vacíos
     if (!nombre || !empresa || !telefono || !email || !mensaje) {
       return res
         .status(400)
         .json({ error: "Todos los campos son obligatorios." });
     }
 
-    // Guardar en la base de datos
     const nuevaSolicitud = await prisma.solicitudes_contacto.create({
       data: {
         nombre,
@@ -39,10 +34,8 @@ const crearSolicitud = async (req, res) => {
   }
 };
 
-// 🔵 2. VER TODAS LAS SOLICITUDES (Solo para el Admin)
 const obtenerSolicitudes = async (req, res) => {
   try {
-    // Traemos todas ordenadas por las más recientes primero
     const solicitudes = await prisma.solicitudes_contacto.findMany({
       orderBy: { fecha_envio: "desc" },
     });
@@ -53,7 +46,6 @@ const obtenerSolicitudes = async (req, res) => {
   }
 };
 
-// 🔵 3. CAMBIAR ESTADO (Ej: De "Pendiente" a "Atendido")
 const actualizarEstado = async (req, res) => {
   try {
     const { id } = req.params;

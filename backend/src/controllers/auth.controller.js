@@ -1,86 +1,125 @@
 const prisma = require("../utils/db");
-
 const jwt = require("jsonwebtoken");
 const bcrypt = require("bcryptjs");
 const crypto = require("crypto");
-const { sendEmailConPlantilla } = require("../utils/mailer");
+const { sendEmailConPlantilla, sendEmailManual } = require("../utils/mailer");
+const { ROLES } = require("../middlewares/auth.middleware");
 
-/**
- * 1. SOLICITAR RECUPERACIÓN (Pide el correo)
- */
 const solicitarRecuperacion = async (req, res) => {
   try {
-    const { usuario, rol } = req.body;
-    console.log("🔍 [Auth] Buscando usuario:", usuario);
+    const { usuario, correo, email, rol } = req.body;
+    const identificador = (usuario || correo || email || "").trim();
+
+    if (!identificador) {
+      return res.status(400).json({
+        error: "Ingresa tu correo electrónico o nombre de usuario.",
+      });
+    }
 
     const user = await prisma.usuarios.findFirst({
       where: {
-        OR: [{ usuario: usuario }, { email: usuario }],
+        OR: [
+          { usuario: identificador },
+          { email: identificador.toLowerCase() },
+        ],
       },
     });
 
     if (!user || !user.email) {
-      console.log("⚠️ [Auth] Usuario no encontrado o sin email.");
       return res.status(404).json({
-        error: "El usuario o correo no está registrado en el sistema.",
+        error: "No encontramos ninguna cuenta asociada a ese correo o usuario.",
       });
     }
 
-    // Generar token de 15 min
     const token = crypto.randomBytes(32).toString("hex");
-    const expira = new Date(Date.now() + 15 * 60 * 1000);
+    const expira = new Date(Date.now() + 30 * 60 * 1000);
 
     await prisma.usuarios.update({
       where: { id_usuario: user.id_usuario },
-      data: { reset_token: token, reset_token_exp: expira },
+      data: {
+        reset_token: token,
+        reset_token_exp: expira,
+        solicita_reset: true,
+      },
     });
 
-    const frontendUrl =
-      req.headers.origin || process.env.FRONTEND_URL || "http://localhost:3000";
+    const frontendUrl = (
+      req.headers.origin ||
+      process.env.FRONTEND_URL ||
+      "http://localhost:3000"
+    ).replace(/\/$/, "");
     const resetUrl = `${frontendUrl}/reset-password?token=${token}`;
 
-    const enviado = await sendEmailConPlantilla(user.email, 3, {
-      reset_link: resetUrl,
-      rol: rol || user.rol || "Usuario",
-      ROL: (rol || user.rol || "Usuario").toUpperCase(),
-    });
+    const htmlCorreo = `
+      <div style="font-family: Arial, sans-serif; max-width: 520px; margin: 0 auto; padding: 28px; border: 1px solid #e2e8f0; border-radius: 16px; color: #0f172a;">
+        <p style="font-size: 12px; font-weight: bold; letter-spacing: 0.15em; color: #2563eb; text-transform: uppercase; margin: 0 0 8px;">DOSKILLS · RECUPERACIÓN DE ACCESO</p>
+        <h2 style="margin: 0 0 12px; font-size: 22px;">Restablece tu contraseña</h2>
+        <p style="font-size: 14px; color: #475569; line-height: 1.5;">
+          Hola <strong>${user.nombre || user.usuario}</strong>, recibimos una solicitud para restablecer la contraseña de tu cuenta (${rol || user.rol || "Usuario"}).
+        </p>
+        <div style="margin: 26px 0; text-align: center;">
+          <a href="${resetUrl}" style="display: inline-block; background-color: #2563eb; color: #ffffff; font-size: 14px; font-weight: bold; text-decoration: none; padding: 14px 28px; border-radius: 12px;">
+            Crear nueva contraseña
+          </a>
+        </div>
+        <p style="font-size: 12px; color: #64748b; line-height: 1.5; margin: 0 0 10px;">
+          Si el botón no funciona, copia y pega este enlace en tu navegador:
+        </p>
+        <p style="font-size: 11px; color: #2563eb; word-break: break-all; margin: 0 0 16px;">
+          ${resetUrl}
+        </p>
+        <p style="font-size: 12px; color: #94a3b8; margin: 0;">
+          Este enlace es válido por 30 minutos. Si no solicitaste este cambio, puedes ignorar este mensaje.
+        </p>
+      </div>
+    `;
 
-    res.json({ message: "Se ha enviado un correo con las instrucciones." });
+    const enviado = await sendEmailManual(
+      user.email,
+      "Restablece tu contraseña en DoSkills",
+      htmlCorreo
+    );
+
+    if (!enviado) {
+      return res.status(502).json({
+        error: "No se pudo enviar el correo de recuperación. Verifica la configuración de Brevo en el servidor.",
+      });
+    }
+
+    return res.json({
+      message: "Te hemos enviado un enlace de recuperación a tu correo registrado.",
+      email: user.email,
+    });
   } catch (error) {
-    res.status(500).json({ error: "Error al procesar solicitud" });
+    console.error("Error en solicitarRecuperacion:", error);
+    return res.status(500).json({ error: "Error al procesar la solicitud de recuperación." });
   }
 };
 
-/**
- * 1.5 INVITAR USUARIO (NUEVO: Lógica Multitenant para Soporte y Admins)
- */
 const invitarUsuario = async (req, res) => {
   try {
-    const { email, rol, id_empresa } = req.body; // 🟢 Extraemos id_empresa del body
+    const { email, rol, id_empresa } = req.body;
 
-    // 🟢 MODIFICADO: Lógica Inteligente para asignar Empresa
     let empresaDestino = 1;
 
-    if (req.user?.rol?.toUpperCase() === "SOPORTE") {
-      // Si eres SOPORTE, usamos el ID de la empresa que elegiste en el Modal
-      if (!id_empresa)
+    if (req.user?.rol?.toUpperCase() === "SOPORTE" || req.user?.rol?.toUpperCase() === "SUPER_ADMIN") {
+      if (!id_empresa) {
         return res.status(400).json({ error: "Falta especificar la empresa" });
+      }
       empresaDestino = Number(id_empresa);
     } else {
-      // Si es un Admin normal, forzamos a que solo pueda invitar a SU propia empresa
       empresaDestino = req.user?.id_empresa || 1;
     }
 
-    // Verificar si ya existe
     const existe = await prisma.usuarios.findUnique({ where: { email } });
-    if (existe)
+    if (existe) {
       return res
         .status(400)
         .json({ error: "El usuario ya está registrado en el sistema." });
+    }
 
-    // Incluimos empresaDestino en el payload del token
     const inviteToken = jwt.sign(
-      { email, rol, type: "INVITE", id_empresa: empresaDestino }, // 👈 Aquí se guarda el ID correcto
+      { email, rol, type: "INVITE", id_empresa: empresaDestino },
       process.env.JWT_SECRET || "secret_key",
       { expiresIn: "24h" },
     );
@@ -97,32 +136,32 @@ const invitarUsuario = async (req, res) => {
 
     if (!enviado) throw new Error("Fallo al enviar el correo por Brevo");
 
-    res.json({ message: "Invitación enviada con éxito." });
+    return res.json({ message: "Invitación enviada con éxito." });
   } catch (error) {
     console.error("Error al enviar invitación:", error);
-    res
+    return res
       .status(500)
       .json({ error: "Error al enviar la invitación por correo." });
   }
 };
 
-/**
- * 2. RESTABLECER / COMPLETAR REGISTRO
- */
 const restablecerConToken = async (req, res) => {
   try {
-    // 🟢 Agregamos 'usuario' a los datos que recibimos
     const { token, inviteToken, password, nombre, usuario } = req.body;
 
+    if (!password || String(password).length < 6) {
+      return res
+        .status(400)
+        .json({ error: "La nueva contraseña debe tener al menos 6 caracteres." });
+    }
+
     if (inviteToken) {
-      // Caso 1: Invitación (Crear usuario nuevo)
       const decoded = jwt.verify(
         inviteToken,
         process.env.JWT_SECRET || "secret_key",
       );
       if (decoded.type !== "INVITE") throw new Error("Token inválido");
 
-      // 🟢 NUEVO: Validar que envíe un usuario y que no exista
       if (!usuario) {
         return res
           .status(400)
@@ -134,12 +173,9 @@ const restablecerConToken = async (req, res) => {
       });
 
       if (usuarioExiste) {
-        return res
-          .status(400)
-          .json({
-            error:
-              "Ese nombre de usuario ya está en uso. Por favor, elige otro.",
-          });
+        return res.status(400).json({
+          error: "Ese nombre de usuario ya está en uso. Por favor, elige otro.",
+        });
       }
 
       const salt = await bcrypt.genSalt(10);
@@ -150,7 +186,7 @@ const restablecerConToken = async (req, res) => {
           email: decoded.email,
           rol: decoded.rol,
           id_empresa: decoded.id_empresa,
-          usuario: usuario, // 🟢 Guardamos el usuario que él eligió
+          usuario: usuario,
           nombre: nombre,
           contrasena: hash,
           estado: true,
@@ -160,7 +196,10 @@ const restablecerConToken = async (req, res) => {
       return res.json({ message: "Registro completado con éxito." });
     }
 
-    // Caso 2: Recuperación (Usuario existente)
+    if (!token) {
+      return res.status(400).json({ error: "El token de recuperación es obligatorio." });
+    }
+
     const user = await prisma.usuarios.findFirst({
       where: {
         reset_token: token,
@@ -168,10 +207,11 @@ const restablecerConToken = async (req, res) => {
       },
     });
 
-    if (!user)
+    if (!user) {
       return res
         .status(404)
-        .json({ error: "El token es inválido o ha expirado." });
+        .json({ error: "El enlace de recuperación es inválido o ha expirado." });
+    }
 
     const salt = await bcrypt.genSalt(10);
     const hash = await bcrypt.hash(password, salt);
@@ -188,15 +228,17 @@ const restablecerConToken = async (req, res) => {
       },
     });
 
-    res.json({ message: "Contraseña actualizada con éxito." });
+    return res.json({
+      message: "Contraseña actualizada con éxito.",
+      usuario: user.usuario,
+      email: user.email,
+    });
   } catch (error) {
-    res.status(500).json({ error: "Error al procesar la solicitud." });
+    console.error("Error en restablecerConToken:", error);
+    return res.status(500).json({ error: "No se pudo restablecer la contraseña." });
   }
 };
 
-/**
- * 3. VERIFICAR TOKEN (Devuelve datos del usuario o invitación)
- */
 const verificarToken = async (req, res) => {
   try {
     const { token, inviteToken } = req.query;
@@ -218,22 +260,254 @@ const verificarToken = async (req, res) => {
 
     const user = await prisma.usuarios.findFirst({
       where: {
-        reset_token: token,
+        reset_token: String(token),
         reset_token_exp: { gt: new Date() },
       },
     });
 
-    if (!user)
-      return res.status(404).json({ error: "Token inválido o expirado" });
+    if (!user) {
+      return res.status(404).json({ error: "El enlace es inválido o ha expirado." });
+    }
 
-    res.json({
+    return res.json({
       email: user.email,
+      usuario: user.usuario,
       rol: user.rol,
       nombre: user.nombre,
       isInvite: false,
     });
   } catch (error) {
-    res.status(500).json({ error: "Error al verificar token" });
+    return res.status(500).json({ error: "Error al verificar el enlace." });
+  }
+};
+
+const registroPublico = async (req, res) => {
+  try {
+    const { ruc, razonSocial, correo, nombres } = req.body;
+
+    if (!ruc || String(ruc).length !== 11 || !razonSocial?.trim() || !correo?.includes("@")) {
+      return res.status(400).json({ error: "RUC, razón social y correo corporativo son obligatorios." });
+    }
+
+    const emailLimpio = correo.trim().toLowerCase();
+
+    const correoExiste = await prisma.usuarios.findUnique({
+      where: { email: emailLimpio },
+    });
+    if (correoExiste) {
+      return res.status(409).json({ error: "Este correo ya está registrado en DoSkills." });
+    }
+
+    const rucExiste = await prisma.empresa.findFirst({
+      where: { ruc: String(ruc).trim() },
+    });
+    if (rucExiste) {
+      return res.status(409).json({ error: "Este RUC ya cuenta con una empresa registrada." });
+    }
+
+    const codigoOtp = String(Math.floor(1000 + Math.random() * 9000));
+    const codigoHash = await bcrypt.hash(codigoOtp, 10);
+    const expiraEn = new Date(Date.now() + 10 * 60 * 1000);
+
+    await prisma.verificacion_registro.updateMany({
+      where: { correo: emailLimpio, usado: false },
+      data: { usado: true },
+    });
+
+    await prisma.verificacion_registro.create({
+      data: {
+        correo: emailLimpio,
+        codigo_hash: codigoHash,
+        intentos: 0,
+        expira_en: expiraEn,
+        usado: false,
+      },
+    });
+
+    const htmlCorreo = `
+      <div style="font-family: Arial, sans-serif; max-width: 520px; margin: 0 auto; padding: 28px; border: 1px solid #e2e8f0; border-radius: 16px; color: #0f172a;">
+        <p style="font-size: 12px; font-weight: bold; letter-spacing: 0.15em; color: #2563eb; text-transform: uppercase; margin: 0 0 8px;">DOSKILLS · VERIFICACIÓN DE CUENTA</p>
+        <h2 style="margin: 0 0 12px; font-size: 22px;">Confirma tu correo corporativo</h2>
+        <p style="font-size: 14px; color: #475569; line-height: 1.5;">
+          Hola <strong>${nombres || "Administrador"}</strong>, estás registrando a <strong>${razonSocial.trim()}</strong> en DoSkills. Usa el siguiente código de 4 dígitos para activar tu entorno:
+        </p>
+        <div style="margin: 24px 0; padding: 18px; background-color: #f8fafc; border: 1px solid #cbd5e1; border-radius: 12px; text-align: center;">
+          <span style="font-family: monospace; font-size: 32px; font-weight: bold; letter-spacing: 0.35em; color: #0f172a;">${codigoOtp}</span>
+        </div>
+        <p style="font-size: 12px; color: #64748b; margin: 0;">Este código vence en 10 minutos. Si no solicitaste este registro, ignora este mensaje.</p>
+      </div>
+    `;
+
+    const correoEnviado = await sendEmailManual(
+      emailLimpio,
+      `${codigoOtp} es tu código de verificación en DoSkills`,
+      htmlCorreo
+    );
+
+    if (!correoEnviado) {
+      return res.status(502).json({
+        error: "No se pudo enviar el correo de verificación. Verifica la configuración SMTP_FROM / API_BREVO en el servidor.",
+      });
+    }
+
+    return res.json({
+      message: "Código de verificación enviado a tu correo corporativo.",
+    });
+  } catch (error) {
+    console.error("Error en registroPublico:", error);
+    return res.status(500).json({ error: "No se pudo iniciar la verificación de registro." });
+  }
+};
+
+const confirmarRegistro = async (req, res) => {
+  try {
+    const {
+      codigo,
+      ruc,
+      numSedes,
+      razonSocial,
+      ciiuSeccion,
+      ciiuDivision,
+      ciiuActividad,
+      actividadNombre,
+      nombres,
+      apellidoPaterno,
+      apellidoMaterno,
+      cargo,
+      area,
+      correo,
+    } = req.body;
+
+    if (!codigo || String(codigo).length !== 4 || !correo?.includes("@")) {
+      return res.status(400).json({ error: "Código de 4 dígitos y correo son obligatorios." });
+    }
+
+    const emailLimpio = correo.trim().toLowerCase();
+
+    const verificacion = await prisma.verificacion_registro.findFirst({
+      where: {
+        correo: emailLimpio,
+        usado: false,
+        expira_en: { gt: new Date() },
+      },
+      orderBy: { id_verificacion: "desc" },
+    });
+
+    if (!verificacion) {
+      return res.status(400).json({ error: "El código ha expirado o no existe. Solicita uno nuevo." });
+    }
+
+    if (verificacion.intentos >= 5) {
+      return res.status(429).json({ error: "Demasiados intentos fallidos. Genera un nuevo código." });
+    }
+
+    const esValido = await bcrypt.compare(String(codigo).trim(), verificacion.codigo_hash);
+    if (!esValido) {
+      await prisma.verificacion_registro.update({
+        where: { id_verificacion: verificacion.id_verificacion },
+        data: { intentos: { increment: 1 } },
+      });
+      return res.status(400).json({ error: "Código de verificación incorrecto." });
+    }
+
+    const claveTemporal = `Ds${String(ruc).slice(-4)}${Math.floor(100 + Math.random() * 900)}!`;
+    const claveHash = await bcrypt.hash(claveTemporal, 10);
+
+    const baseUsuario = emailLimpio.split("@")[0].replace(/[^a-z0-9]/g, "").slice(0, 35);
+    const usuarioUnico = `${baseUsuario}_${Math.floor(100 + Math.random() * 900)}`;
+
+    const resultado = await prisma.$transaction(async (tx) => {
+      await tx.verificacion_registro.update({
+        where: { id_verificacion: verificacion.id_verificacion },
+        data: { usado: true },
+      });
+
+      const nuevaEmpresa = await tx.empresa.create({
+        data: {
+          nombre: razonSocial.trim().slice(0, 100),
+          ruc: String(ruc).trim().slice(0, 20),
+          numero_sedes: numSedes || "1 a 5 sedes",
+          ciiu_seccion: ciiuSeccion || null,
+          ciiu_division: ciiuDivision || null,
+          ciiu_actividad: ciiuActividad || null,
+          actividad_economica: (actividadNombre || ciiuActividad || "Actividad General").slice(0, 50),
+          codigo_formato: "FOR-SST-001",
+          revision_actual: "01",
+          estado: true,
+        },
+      });
+
+      const sedePrincipal = await tx.sede.create({
+        data: {
+          id_empresa: nuevaEmpresa.id_empresa,
+          nombre: `Sede Principal · ${razonSocial.trim().slice(0, 60)}`,
+          departamento: "Por definir",
+          provincia: "Por definir",
+          distrito: "Por definir",
+          direccion: "Dirección principal",
+          es_principal: true,
+        },
+      });
+
+      const adminUsuario = await tx.usuarios.create({
+        data: {
+          id_empresa: nuevaEmpresa.id_empresa,
+          nombre: nombres.trim(),
+          apellidos: `${apellidoPaterno || ""} ${apellidoMaterno || ""}`.trim(),
+          cargo: cargo || "Administrador",
+          area: area || "Gestión",
+          usuario: usuarioUnico,
+          email: emailLimpio,
+          contrasena: claveHash,
+          rol: ROLES.ADMINISTRADOR,
+          id_sede: sedePrincipal.id_sede,
+          estado: true,
+        },
+      });
+
+      return { nuevaEmpresa, sedePrincipal, adminUsuario };
+    });
+
+    const token = jwt.sign(
+      {
+        id_usuario: resultado.adminUsuario.id_usuario,
+        id_empresa: resultado.nuevaEmpresa.id_empresa,
+        rol: resultado.adminUsuario.rol,
+        usuario: resultado.adminUsuario.usuario,
+        email: resultado.adminUsuario.email,
+        id_sede: resultado.sedePrincipal.id_sede,
+      },
+      process.env.JWT_SECRET || "secret_key",
+      { expiresIn: "12h" },
+    );
+
+    res.cookie("token", token, {
+      httpOnly: true,
+      sameSite: "lax",
+      maxAge: 12 * 60 * 60 * 1000,
+    });
+
+    return res.status(201).json({
+      message: "Empresa y administrador registrados correctamente.",
+      token,
+      credenciales: {
+        usuario: resultado.adminUsuario.usuario,
+        correo: resultado.adminUsuario.email,
+        claveTemporal,
+      },
+      empresa: resultado.nuevaEmpresa,
+      user: {
+        id_usuario: resultado.adminUsuario.id_usuario,
+        id_empresa: resultado.nuevaEmpresa.id_empresa,
+        nombre: resultado.adminUsuario.nombre,
+        apellidos: resultado.adminUsuario.apellidos,
+        rol: resultado.adminUsuario.rol,
+        email: resultado.adminUsuario.email,
+      },
+    });
+  } catch (error) {
+    console.error("Error en confirmarRegistro:", error);
+    return res.status(500).json({ error: "No se pudo completar el registro en la base de datos." });
   }
 };
 
@@ -242,4 +516,6 @@ module.exports = {
   invitarUsuario,
   restablecerConToken,
   verificarToken,
+  registroPublico,
+  confirmarRegistro,
 };

@@ -1,20 +1,15 @@
-// backend/src/routes/trabajador.routes.js
-console.log("🟢 ---> CARGANDO RUTAS NUEVAS DE TRABAJADOR <--- 🟢");
+console.log("CARGANDO RUTAS NUEVAS DE TRABAJADOR");
 const { Router } = require("express");
 const router = Router();
 const controller = require("../controllers/trabajador.controller");
 
-// 🟢 CORRECCIÓN: Usamos llaves para importar la función correcta
 const { verificarToken } = require("../middlewares/auth.middleware");
 
-// Configuración de Multer (Memoria RAM para Cloudinary/Buffer)
 const multer = require("multer");
 const upload = multer({ storage: multer.memoryStorage() });
 
-// --- RUTAS ESTÁTICAS (Van primero) ---
 router.get("/listado", verificarToken, controller.getTrabajadoresSelect);
 
-// Ruta para carga masiva de firmas
 router.post(
   "/upload-masivo",
   verificarToken,
@@ -22,7 +17,6 @@ router.post(
   controller.cargaMasivaFirmas,
 );
 
-// Ruta para importar Excel
 router.post(
   "/importar-excel",
   verificarToken,
@@ -30,20 +24,16 @@ router.post(
   controller.importarExcelInteligente,
 );
 
-// 🟢 NUEVO: Vaciar todos los trabajadores (Por empresa)
 router.delete("/vaciar", verificarToken, controller.vaciarTrabajadores);
 
-// 🟢 NUEVO: Eliminar varios trabajadores seleccionados
 router.post(
   "/eliminar-varios",
   verificarToken,
   controller.eliminarVariosTrabajadores,
 );
 
-// --- RUTAS GENERALES ---
 router.get("/", verificarToken, controller.obtenerTrabajadores);
 
-// Ruta para CREAR trabajador
 router.post(
   "/",
   verificarToken,
@@ -51,7 +41,6 @@ router.post(
   controller.guardarTrabajador,
 );
 
-// --- RUTAS DINÁMICAS (Van al final) ---
 router.get("/:dni", verificarToken, controller.buscarPorDNI);
 
 router.put(

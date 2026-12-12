@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const {
   getConfiguracionEmpresa,
+  updateEmpresa,
   createSede,
   updateSede,
   deleteSede,
@@ -18,6 +19,7 @@ const { verificarToken, verificarRol, ROLES } = require('../middlewares/auth.mid
 router.use(verificarToken);
 
 router.get('/', getConfiguracionEmpresa);
+router.put('/empresa', verificarRol(ROLES.ADMINISTRADOR, ROLES.SUPER_ADMIN), updateEmpresa);
 
 router.post('/sedes', verificarRol(ROLES.ADMINISTRADOR, ROLES.SUPER_ADMIN), createSede);
 router.put('/sedes/:id', verificarRol(ROLES.ADMINISTRADOR, ROLES.SUPER_ADMIN), updateSede);

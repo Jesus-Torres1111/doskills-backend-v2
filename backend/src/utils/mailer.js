@@ -22,13 +22,13 @@ const sendEmailConPlantilla = async (to, templateId, params) => {
     }
 };
 
-const sendEmailManual = async (to, subject, html) => {
+const sendEmailManual = async (to, subject, html, replyTo = null) => {
     try {
         const client = new BrevoClient({
             apiKey: getBrevoApiKey(),
         });
 
-        await client.transactionalEmails.sendTransacEmail({
+        const payload = {
             to: [{ email: to }],
             subject,
             htmlContent: html,
@@ -36,7 +36,13 @@ const sendEmailManual = async (to, subject, html) => {
                 name: process.env.SMTP_FROM_NAME || 'DoSkills',
                 email: process.env.SMTP_FROM,
             },
-        });
+        };
+
+        if (replyTo) {
+            payload.replyTo = { email: replyTo };
+        }
+
+        await client.transactionalEmails.sendTransacEmail(payload);
 
         console.log(`[Brevo] Correo enviado correctamente a ${to}`);
         return true;

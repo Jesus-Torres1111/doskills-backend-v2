@@ -62,6 +62,56 @@ const getConfiguracionEmpresa = async (req, res) => {
   }
 };
 
+const updateEmpresa = async (req, res) => {
+  try {
+    const id_empresa = resolveEmpresaId(req);
+    if (!id_empresa) {
+      return res.status(403).json({ error: 'Sesión sin empresa asignada.' });
+    }
+
+    const {
+      nombre,
+      actividad_economica,
+      logo_url,
+      color_principal,
+      codigo_formato,
+      revision_actual,
+    } = req.body;
+
+    if (nombre !== undefined && !String(nombre).trim()) {
+      return res.status(400).json({ error: 'La razón social no puede estar vacía.' });
+    }
+
+    const empresaActualizada = await prisma.empresa.update({
+      where: { id_empresa },
+      data: {
+        ...(nombre !== undefined && { nombre: String(nombre).trim() }),
+        ...(actividad_economica !== undefined && {
+          actividad_economica: String(actividad_economica).trim(),
+        }),
+        ...(logo_url !== undefined && { logo_url: logo_url || null }),
+        ...(color_principal !== undefined && {
+          color_principal: String(color_principal).trim() || '#2563EB',
+        }),
+        ...(codigo_formato !== undefined && {
+          codigo_formato: String(codigo_formato).trim() || 'FOR-SST-01',
+        }),
+        ...(revision_actual !== undefined && {
+          revision_actual: String(revision_actual).trim() || '01',
+        }),
+      },
+    });
+
+    return res.json({
+      mensaje: 'Identidad y parámetros de actas actualizados correctamente.',
+      empresa: empresaActualizada,
+    });
+  } catch (error) {
+    console.error('Error al actualizar empresa:', error);
+    return res.status(500).json({ error: 'No se pudo actualizar la configuración corporativa.' });
+  }
+};
+
 const createSede = async (req, res) => {
   try {
     const id_empresa = resolveEmpresaId(req);
@@ -367,6 +417,7 @@ const saveUsuarioEmpresa = async (req, res) => {
 
 module.exports = {
   getConfiguracionEmpresa,
+  updateEmpresa,
   createSede,
   updateSede,
   deleteSede,

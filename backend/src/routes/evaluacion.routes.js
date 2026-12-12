@@ -1,16 +1,28 @@
-// backend/src/routes/evaluacion.routes.js
-const express = require("express");
-const router = express.Router();
-const evalController = require("../controllers/evaluacion.controller");
+const { Router } = require("express");
+const multer = require("multer");
+const {
+  listarEmpresasSaaS,
+  obtenerConfiguracion,
+  actualizarConfiguracion,
+  toggleBotGlobal,
+  crearEmpresa,
+  actualizarEmpresa,
+  toggleEstadoEmpresa,
+  obtenerSedesEmpresa,
+} = require("../controllers/empresa.controller");
+const { verificarToken } = require("../middlewares/auth.middleware");
 
-// Rutas API
-router.post("/", evalController.crearEvaluacion); // Crear examen (Admin)
-router.get("/:id", evalController.obtenerParaResolver); // Ver examen (Trabajador)
-router.post("/intento", evalController.registrarIntento); // Enviar respuestas (Trabajador)
-router.get("/:id/resultados", evalController.obtenerResultados); // Ver notas (Admin)
-router.delete("/:id", evalController.eliminarEvaluacion); // Eliminar examen (Admin)
-router.put("/:id", evalController.editarEvaluacion); // Editar examen (Admin)
-router.delete("/intento/:id", evalController.eliminarIntento); // Eliminar intento (Admin)
-router.put("/:id/estado", evalController.toggleEstado); // 🟢 Nueva ruta para el switch
+const router = Router();
+const upload = multer({ storage: multer.memoryStorage() });
+
+router.get("/saas/empresas", verificarToken, listarEmpresasSaaS);
+router.put("/saas/empresas/:id", verificarToken, upload.single("logo"), actualizarEmpresa);
+router.patch("/saas/empresas/:id/toggle", verificarToken, toggleEstadoEmpresa);
+
+router.post("/", verificarToken, crearEmpresa);
+router.get("/", obtenerConfiguracion);
+router.put("/", verificarToken, actualizarConfiguracion);
+router.put("/toggle-bot", verificarToken, toggleBotGlobal);
+router.get("/mis-sedes", verificarToken, obtenerSedesEmpresa);
 
 module.exports = router;

@@ -1,25 +1,32 @@
+// backend/src/controllers/capacitacion.controller.js
 const prisma = require("../utils/db");
 const CapacitacionService = require("../services/capacitacion.service");
-const FileService = require("../services/file.service");
 const ExcelService = require("../services/excel.service");
+const {
+  subirArchivosCapacitacion,
+} = require("../services/capacitacionMedia.service");
 const { procesarHora, normalizar } = require("../utils/formatters");
-const { uploadFromBuffer } = require("../utils/uploadToFirebase");
+const { ROLES, normalizarRol } = require("../middlewares/auth.middleware");
 
-/**
- * CONTROLADOR DE CAPACITACIONES
- * Delegamos la lógica pesada a los Services para mantener los controladores limpios.
- */
+const esPlataforma = (user) =>
+  [ROLES.SUPER_ADMIN, ROLES.SOPORTE].includes(normalizarRol(user?.rol));
 
 const crearCapacitacion = async (req, res) => {
   try {
     const { participantes, institucion_procedencia, ...resto } = req.body;
     const usuarioId = req.user?.id || req.user?.id_usuario;
-    const idEmpresa = req.user?.id_empresa || 1;
+    const idEmpresa = req.user?.id_empresa;
 
     if (!usuarioId) return res.status(401).json({ error: "No autenticado" });
+    if (!idEmpresa) {
+      return res.status(403).json({ error: "Sesión sin empresa asignada." });
+    }
 
-    // 🟢 PASO 1: GUARDAR EN LA BASE DE DATOS PRIMERO (Solo texto)
-    // Dejamos los documentos vacíos y la firma temporalmente en blanco
+    const listaParticipantes =
+      typeof participantes === "string"
+        ? JSON.parse(participantes)
+        : participantes || [];
+
     const payload = {
       ...resto,
       institucion_procedencia: institucion_procedencia || null,
@@ -30,145 +37,54 @@ const crearCapacitacion = async (req, res) => {
       total_hombres: Number(resto.total_hombres) || 0,
       total_mujeres: Number(resto.total_mujeres) || 0,
       total_trabajadores: Number(resto.total_trabajadores) || 0,
-      documentos: [], // Vacío por ahora
-      participantes:
-        typeof participantes === "string"
-          ? JSON.parse(participantes)
-          : participantes || [],
+      documentos: [],
+      participantes: listaParticipantes,
     };
 
-    // ¡Aquí nace la capacitación! Si falla (ej. Acta duplicada), salta al Catch y no sube nada.
     const nueva = await CapacitacionService.create(
       payload,
       usuarioId,
-      idEmpresa,
+      idEmpresa
     );
 
-    // 🟢 PASO 2: CAPTURAR ARCHIVOS YA SUBIDOS POR MULTER
-    // Como Multer ya los subió, req.files ya tiene la información
-    let urlFirma = null;
-    let fotosEvidencia = [];
+    const { urlFirma, documentos } = await subirArchivosCapacitacion({
+      idCapacitacion: nueva.id_capacitacion,
+      idEmpresa,
+      files: req.files,
+      participantes: listaParticipantes,
+    });
 
-    // 2.1 Subir Firma desde la RAM (Ahora en la ruta de la capacitación)
-    if (req.files && req.files["expositor_firma"]) {
-      const firmaFile = req.files["expositor_firma"][0];
+    if (urlFirma) nueva.expositor_firma = urlFirma;
+    if (documentos.length > 0) nueva.documentos = documentos;
 
-      // 🟢 Ruta corregida: Ahora cuelga de la carpeta de la capacitación específica
-      const folderFirmas = `empresas/empresa_${idEmpresa}/capacitaciones/cap_${nueva.id_capacitacion}/firma_expositor`;
-
-      const resultadoFirma = await uploadFromBuffer(
-        firmaFile.buffer,
-        folderFirmas,
-        firmaFile.originalname,
-      );
-      urlFirma = resultadoFirma.secure_url;
-    }
-
-    // 2.2 Subir Evidencias desde la RAM
-    if (req.files && req.files["evidencias"]) {
-      const folderCapacitacion = `empresas/empresa_${idEmpresa}/capacitaciones/cap_${nueva.id_capacitacion}/evidencias`;
-
-      // Como pueden ser varias fotos, iteramos y subimos una por una
-      for (const file of req.files["evidencias"]) {
-        const resultadoFoto = await uploadFromBuffer(
-          file.buffer, // 🟢 Archivo de la RAM
-          folderCapacitacion,
-          file.originalname,
-        );
-        fotosEvidencia.push({ secure_url: resultadoFoto.secure_url });
-      }
-    }
-
-    // 2.3 Subir firmas de participantes desde la RAM
-    if (req.files && req.files["firmas_participantes"]) {
-      // Usamos el ID de la capacitación que acaba de nacer
-      const folderFirmasPart = `empresas/empresa_${idEmpresa}/capacitaciones/cap_${nueva.id_capacitacion}/firmas_participantes`;
-      const actualizaciones = [];
-
-      for (const file of req.files["firmas_participantes"]) {
-        // 🟢 file.originalname viene como "0_firma_trab_123.webp".
-        // Extraemos el índice (0) y el nombre real de la firma
-        const partes = file.originalname.split("_");
-        const indexFront = parseInt(partes[0], 10);
-        const nombreReal = file.originalname.substring(partes[0].length + 1);
-
-        // Subimos a Firebase
-        const resFirma = await uploadFromBuffer(
-          file.buffer,
-          folderFirmasPart,
-          nombreReal,
-        );
-
-        // Obtenemos el DNI del trabajador desde el payload usando el índice
-        const dniParticipante = payload.participantes[indexFront].dni;
-
-        // Actualizamos ESPECÍFICAMENTE a este participante en la base de datos
-        actualizaciones.push(
-          prisma.participantes.updateMany({
-            where: {
-              id_capacitacion: nueva.id_capacitacion,
-              dni: dniParticipante,
-            },
-            data: { firma_url: resFirma.secure_url },
-          }),
-        );
-      }
-
-      // Ejecutamos todos los updates a la vez
-      await Promise.all(actualizaciones);
-    }
-
-    // 🟢 PASO 3: ACTUALIZAR LA BD CON LAS URLs
-    if (urlFirma || fotosEvidencia.length > 0) {
-      if (urlFirma) {
-        await prisma.capacitaciones.update({
-          where: { id_capacitacion: nueva.id_capacitacion },
-          data: { expositor_firma: urlFirma },
-        });
-        nueva.expositor_firma = urlFirma;
-      }
-
-      if (fotosEvidencia.length > 0) {
-        const documentosData = fotosEvidencia.map((evidencia) => ({
-          id_capacitacion: nueva.id_capacitacion,
-          url: evidencia.secure_url, // 🟢 Usamos directamente lo que nos devolvió Firebase
-          tipo: "EVIDENCIA_FOTO",
-        }));
-
-        await prisma.documentos.createMany({
-          data: documentosData,
-        });
-
-        nueva.documentos = documentosData;
-      }
-    }
-
-    // 🟢 PASO 4: CREAR NOTIFICACIÓN AL DASHBOARD
     try {
       await prisma.notificacion.create({
         data: {
           id_empresa: idEmpresa,
-          mensaje: `Se ha registrado una nueva capacitación: "${nueva.tema_principal || "Tema no especificado"}"`,
+          mensaje: `Se ha registrado una nueva capacitación: "${
+            nueva.tema_principal || "Tema no especificado"
+          }"`,
           tipo: "CAPACITACION",
           url_destino: `/dashboard/capacitaciones/${nueva.id_capacitacion}`,
         },
       });
-    } catch (errorNotificacion) {
-      console.error("Error al generar la notificación:", errorNotificacion);
+    } catch (errNotif) {
+      console.error("Error generando notificación:", errNotif);
     }
 
-    res.status(201).json({ mensaje: "Registrado con éxito", data: nueva });
+    return res
+      .status(201)
+      .json({ mensaje: "Registrado con éxito", data: nueva });
   } catch (error) {
-    console.error("🔥 Error en crearCapacitacion:", error);
-
-    // Si Prisma da error de validación (Ej: Código duplicado)
+    console.error("Error en crearCapacitacion:", error);
     if (error.code === "P2002") {
       return res
         .status(400)
         .json({ error: "El código de acta ya está registrado" });
     }
-
-    res.status(500).json({ error: "Error al guardar", detalle: error.message });
+    return res
+      .status(500)
+      .json({ error: "Error al guardar", detalle: error.message });
   }
 };
 
@@ -181,101 +97,77 @@ const obtenerCapacitaciones = async (req, res) => {
     const data = await CapacitacionService.getAll(
       id_auth,
       rol_auth,
-      id_empresa,
+      id_empresa
     );
-    res.json(data);
-  } catch (error) {
-    res.status(500).json({ error: "Error al listar las capacitaciones" });
+    return res.json(data);
+  } catch {
+    return res
+      .status(500)
+      .json({ error: "Error al listar las capacitaciones" });
   }
 };
 
 const obtenerCapacitacion = async (req, res) => {
   try {
     const { id } = req.params;
-
-    // 🟢 ESCUDO: Si envían undefined o letras, lo rebotamos con un 400
     if (!id || id === "undefined" || isNaN(Number(id))) {
       return res.status(400).json({ error: "ID de capacitación inválido" });
     }
 
-    // 1. Obtenemos los datos desde tu servicio
     const data = await CapacitacionService.getById(id);
-
     if (!data) return res.status(404).json({ error: "No encontrado" });
 
-    // 2. 🛡️ SEGURIDAD SAAS
-    const isSoporte = String(req.user?.rol).toUpperCase() === "SOPORTE";
-    if (!isSoporte && data.id_empresa !== req.user?.id_empresa) {
+    if (!esPlataforma(req.user) && data.id_empresa !== req.user?.id_empresa) {
       return res.status(403).json({
         error: "Acceso denegado: Esta capacitación pertenece a otra empresa",
       });
     }
 
-    res.json(data);
+    return res.json(data);
   } catch (error) {
     console.error("Error en obtenerCapacitacion:", error);
-    res
+    return res
       .status(500)
       .json({ error: "Error al obtener el detalle de la capacitación" });
   }
 };
 
 const actualizarCapacitacion = async (req, res) => {
-  const { id } = req.params;
-  const idNum = parseInt(id, 10); // Lo necesitamos como número para Prisma
-
+  const idNum = parseInt(req.params.id, 10);
   try {
+    const existente = await prisma.capacitaciones.findUnique({
+      where: { id_capacitacion: idNum },
+      select: { id_empresa: true },
+    });
+    if (!existente) return res.status(404).json({ error: "No encontrado" });
+
+    if (
+      !esPlataforma(req.user) &&
+      existente.id_empresa !== req.user?.id_empresa
+    ) {
+      return res.status(403).json({ error: "Acceso denegado." });
+    }
+
     const { participantes, institucion_procedencia, ...resto } = req.body;
-    const idEmpresa = req.user?.id_empresa || 1;
+    const listaParticipantes =
+      typeof participantes === "string"
+        ? JSON.parse(participantes)
+        : participantes || [];
 
-    let nuevasFotos = [];
-    let nuevaFirma = null;
-
-    // 1.1 Subir nuevas Evidencias
-    if (req.files && req.files["evidencias"]) {
-      const folderEvidencias = `empresas/empresa_${idEmpresa}/capacitaciones/cap_${id}/evidencias`;
-      for (const file of req.files["evidencias"]) {
-        const resultado = await uploadFromBuffer(
-          file.buffer,
-          folderEvidencias,
-          file.originalname,
-        );
-        nuevasFotos.push({ url: resultado.secure_url, tipo: "EVIDENCIA_FOTO" });
-      }
-    }
-
-    // 1.2 Subir nueva Firma del Expositor
-    if (req.files && req.files["expositor_firma"]) {
-      const firmaFile = req.files["expositor_firma"][0];
-      const folderFirma = `empresas/empresa_${idEmpresa}/capacitaciones/cap_${id}/firma_expositor`;
-      const resultadoFirma = await uploadFromBuffer(
-        firmaFile.buffer,
-        folderFirma,
-        firmaFile.originalname,
-      );
-      nuevaFirma = resultadoFirma.secure_url;
-    }
-
-    // 2. Preparar payload
     const payload = {
       ...resto,
       institucion_procedencia: institucion_procedencia || null,
-      ...(nuevaFirma ? { expositor_firma: nuevaFirma } : {}),
       fecha: resto.fecha ? new Date(resto.fecha) : undefined,
       hora_inicio: procesarHora(resto.hora_inicio),
       hora_termino: procesarHora(resto.hora_termino),
       total_hombres: Number(resto.total_hombres) || 0,
       total_mujeres: Number(resto.total_mujeres) || 0,
       total_trabajadores: Number(resto.total_trabajadores) || 0,
-      nuevosDocumentos: nuevasFotos,
-      participantes:
-        typeof participantes === "string"
-          ? JSON.parse(participantes)
-          : participantes || [],
+      nuevosDocumentos: [],
+      participantes: listaParticipantes,
     };
 
-    // 3. Limpieza
-    const camposABorrar = [
+    [
       "id_capacitacion",
       "creado_por",
       "fecha_registro",
@@ -284,108 +176,94 @@ const actualizarCapacitacion = async (req, res) => {
       "cobertura",
       "id_empresa",
       "idEmpresa",
-    ];
-    camposABorrar.forEach((key) => delete payload[key]);
+    ].forEach((key) => delete payload[key]);
 
-    // 🟢 4. Ejecutar actualización de datos (Acta y Participantes)
-    // Esto asegura que la base de datos esté lista antes de poner las firmas.
-    const actualizada = await CapacitacionService.update(id, payload);
+    const actualizada = await CapacitacionService.update(idNum, payload);
 
-    // 🟢 5. Subir firmas manuales de participantes a Firebase y actualizar BD
-    if (req.files && req.files["firmas_participantes"]) {
-      const folderFirmasPart = `empresas/empresa_${idEmpresa}/capacitaciones/cap_${id}/firmas_participantes`;
-      const actualizaciones = [];
+    await subirArchivosCapacitacion({
+      idCapacitacion: idNum,
+      idEmpresa: existente.id_empresa,
+      files: req.files,
+      participantes: listaParticipantes,
+    });
 
-      for (const file of req.files["firmas_participantes"]) {
-        const partes = file.originalname.split("_");
-        const indexFront = parseInt(partes[0], 10);
-        const nombreReal = file.originalname.substring(partes[0].length + 1);
-
-        const resFirma = await uploadFromBuffer(
-          file.buffer,
-          folderFirmasPart,
-          nombreReal,
-        );
-        const dniParticipante = payload.participantes[indexFront].dni;
-
-        actualizaciones.push(
-          prisma.participantes.updateMany({
-            where: {
-              id_capacitacion: idNum, // 🟢 Usamos el ID de la URL como número
-              dni: dniParticipante,
-            },
-            data: { firma_url: resFirma.secure_url },
-          }),
-        );
-      }
-      await Promise.all(actualizaciones);
-    }
-
-    res.json({
+    return res.json({
       mensaje: "Capacitación actualizada correctamente",
       data: actualizada,
     });
   } catch (error) {
-    console.error("🔥 Error en actualizarCapacitacion:", error);
-    res
-      .status(500)
-      .json({
-        error: "Error interno al procesar la actualización",
-        detalle: error.message,
-      });
+    console.error("Error en actualizarCapacitacion:", error);
+    return res.status(500).json({
+      error: "Error interno al procesar la actualización",
+      detalle: error.message,
+    });
   }
 };
 
 const eliminarCapacitacion = async (req, res) => {
   try {
-    await CapacitacionService.delete(req.params.id);
-    res.json({ mensaje: "Eliminado correctamente" });
-  } catch (error) {
-    res.status(500).json({ error: "Error al eliminar" });
+    const idNum = Number(req.params.id);
+    const existente = await prisma.capacitaciones.findUnique({
+      where: { id_capacitacion: idNum },
+      select: { id_empresa: true },
+    });
+    if (!existente) return res.status(404).json({ error: "No encontrado" });
+
+    if (
+      !esPlataforma(req.user) &&
+      existente.id_empresa !== req.user?.id_empresa
+    ) {
+      return res.status(403).json({ error: "Acceso denegado." });
+    }
+
+    await CapacitacionService.delete(idNum);
+    return res.json({ mensaje: "Eliminado correctamente" });
+  } catch {
+    return res.status(500).json({ error: "Error al eliminar" });
   }
 };
 
 const exportarExcel = async (req, res) => {
   try {
-    const id_empresa = req.user?.id_empresa || 1; // 🟢 NUEVO: Empresa del usuario
-
+    const id_empresa = req.user?.id_empresa || 1;
     const empresa = await prisma.empresa.findUnique({ where: { id_empresa } });
     const capacitaciones = await prisma.capacitaciones.findMany({
-      where: req.user?.rol === "SOPORTE" ? {} : { id_empresa },
+      where: esPlataforma(req.user) ? {} : { id_empresa },
       include: { participantes: true },
       orderBy: { fecha: "desc" },
     });
 
-    if (capacitaciones.length === 0)
+    if (capacitaciones.length === 0) {
       return res.status(404).json({ error: "No hay datos" });
+    }
 
     const workbook = await ExcelService.generateTrainingReport(
       capacitaciones,
-      empresa,
+      empresa
     );
 
     res.setHeader(
       "Content-Type",
-      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     );
     res.setHeader(
       "Content-Disposition",
-      "attachment; filename=Reporte_Actas.xlsx",
+      "attachment; filename=Reporte_Actas.xlsx"
     );
     await workbook.xlsx.write(res);
-    res.end();
+    return res.end();
   } catch (error) {
     console.error("Error Excel:", error);
-    res.status(500).json({ error: "Error al generar Excel" });
+    return res.status(500).json({ error: "Error al generar Excel" });
   }
 };
 
 const eliminarDocumento = async (req, res) => {
   try {
     await CapacitacionService.deleteDocument(req.params.idDoc);
-    res.json({ mensaje: "Foto eliminada correctamente" });
-  } catch (error) {
-    res.status(500).json({ error: "No se pudo eliminar la foto" });
+    return res.json({ mensaje: "Foto eliminada correctamente" });
+  } catch {
+    return res.status(500).json({ error: "No se pudo eliminar la foto" });
   }
 };
 
@@ -395,30 +273,29 @@ const registrarAsistencia = async (req, res) => {
     const asistencia = await prisma.asistencia.create({
       data: { trabajadorId, capacitacionId, firma },
     });
-    res.json(asistencia);
-  } catch (error) {
-    res.status(500).json({ error: "Error registrando asistencia" });
+    return res.json(asistencia);
+  } catch {
+    return res.status(500).json({ error: "Error registrando asistencia" });
   }
 };
 
 const obtenerDetalleCumplimiento = async (req, res) => {
-  // Se mantiene similar pero podría moverse a un AnalyticsService a futuro
-  const { id } = req.params;
   try {
     const capacitacion = await prisma.capacitaciones.findUnique({
-      where: { id_capacitacion: parseInt(id) },
+      where: { id_capacitacion: parseInt(req.params.id, 10) },
       include: { participantes: true },
     });
     if (!capacitacion) return res.status(404).json({ error: "No encontrado" });
 
-    const planes = await prisma.planAnual.findMany();
+    const planes = await prisma.planAnual.findMany({
+      where: { id_empresa: capacitacion.id_empresa },
+    });
     const temaCap = normalizar(capacitacion.tema_principal);
     const coincidencias = planes.filter((p) =>
-      normalizar(p.tema).includes(temaCap),
+      normalizar(p.tema).includes(temaCap)
     );
 
-    // Cálculos reducidos para el ejemplo
-    res.json({
+    return res.json({
       capacitacion: {
         tema: capacitacion.tema_principal,
         fecha: capacitacion.fecha,
@@ -426,8 +303,8 @@ const obtenerDetalleCumplimiento = async (req, res) => {
       coincidencias_plan: coincidencias.length,
       asistentes: capacitacion.participantes.length,
     });
-  } catch (error) {
-    res.status(500).json({ error: "Error calculando cumplimiento" });
+  } catch {
+    return res.status(500).json({ error: "Error calculando cumplimiento" });
   }
 };
 

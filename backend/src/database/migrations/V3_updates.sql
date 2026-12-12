@@ -81,3 +81,7 @@ ALTER TABLE alcance
 
 ALTER TABLE alcance_periodo
   ADD COLUMN estado VARCHAR(20) NOT NULL DEFAULT 'Activo' AFTER fecha_fin;
+
+  ALTER TABLE solicitudes_contacto
+  ADD COLUMN fecha_atencion DATETIME(3) NULL AFTER estado,
+  ADD COLUMN atendido_por VARCHAR(120) NULL AFTER fecha_atencion;

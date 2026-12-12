@@ -1,27 +1,71 @@
 const prisma = require("../utils/db");
+const { ROLES, normalizarRol } = require("../middlewares/auth.middleware");
 
-// 🟢 FUNCIÓN AUXILIAR: Barajar Arrays (Random)
 const shuffleArray = (array) => {
   if (!array || !Array.isArray(array)) return [];
-  return array.sort(() => Math.random() - 0.5);
+  const copia = [...array];
+  for (let i = copia.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copia[i], copia[j]] = [copia[j], copia[i]];
+  }
+  return copia;
 };
 
-// 1. CREAR EVALUACIÓN (A prueba de balas contra Strings del Frontend)
+const esPlataforma = (rol) =>
+  [ROLES.SUPER_ADMIN, ROLES.SOPORTE].includes(normalizarRol(rol));
+
+const validarAccesoCapacitacion = async (idCapacitacion, user) => {
+  const cap = await prisma.capacitaciones.findUnique({
+    where: { id_capacitacion: parseInt(idCapacitacion) },
+    select: { id_capacitacion: true, id_empresa: true },
+  });
+  if (!cap) return { ok: false, status: 404, error: "Capacitación no encontrada" };
+  if (!esPlataforma(user?.rol) && cap.id_empresa !== user?.id_empresa) {
+    return { ok: false, status: 403, error: "No tienes acceso a esta capacitación" };
+  }
+  return { ok: true, cap };
+};
+
+const validarAccesoEvaluacion = async (idEvaluacion, user) => {
+  const evaluacion = await prisma.evaluacion.findUnique({
+    where: { id_evaluacion: parseInt(idEvaluacion) },
+    include: {
+      capacitacion: { select: { id_empresa: true } },
+    },
+  });
+  if (!evaluacion) {
+    return { ok: false, status: 404, error: "Evaluación no encontrada" };
+  }
+  if (
+    !esPlataforma(user?.rol) &&
+    evaluacion.capacitacion?.id_empresa !== user?.id_empresa
+  ) {
+    return { ok: false, status: 403, error: "No tienes acceso a esta evaluación" };
+  }
+  return { ok: true, evaluacion };
+};
+
 const crearEvaluacion = async (req, res) => {
   try {
-    const { id_capacitacion, tipo, titulo, preguntas, minutos_duracion } =
-      req.body;
+    if (normalizarRol(req.user?.rol) === ROLES.AUDITOR) {
+      return res.status(403).json({ error: "Los auditores no pueden crear evaluaciones" });
+    }
 
-    if (!id_capacitacion || !preguntas) {
+    const { id_capacitacion, tipo, titulo, preguntas, minutos_duracion } = req.body;
+
+    if (!id_capacitacion || !Array.isArray(preguntas) || preguntas.length === 0) {
       return res.status(400).json({ error: "Faltan datos obligatorios" });
+    }
+
+    const acceso = await validarAccesoCapacitacion(id_capacitacion, req.user);
+    if (!acceso.ok) {
+      return res.status(acceso.status).json({ error: acceso.error });
     }
 
     let fechaCierre = null;
     if (minutos_duracion && parseInt(minutos_duracion) > 0) {
       fechaCierre = new Date();
-      fechaCierre.setMinutes(
-        fechaCierre.getMinutes() + parseInt(minutos_duracion),
-      );
+      fechaCierre.setMinutes(fechaCierre.getMinutes() + parseInt(minutos_duracion));
     }
 
     const nuevaEvaluacion = await prisma.evaluacion.create({
@@ -33,12 +77,10 @@ const crearEvaluacion = async (req, res) => {
         preguntas: {
           create: preguntas.map((p) => ({
             enunciado: p.enunciado,
-            // 🟢 FIX: Forzamos a que sea un Número
             puntos: parseInt(p.puntos) || 4,
             opciones: {
               create: p.opciones.map((o) => ({
                 texto: o.texto,
-                // 🟢 FIX: Forzamos a que sea un Booleano real
                 es_correcta: o.es_correcta === true || o.es_correcta === "true",
               })),
             },
@@ -52,18 +94,17 @@ const crearEvaluacion = async (req, res) => {
       },
     });
 
-    res
+    return res
       .status(201)
       .json({ message: "Evaluación creada con éxito", data: nuevaEvaluacion });
   } catch (error) {
     console.error("Error en crearEvaluacion:", error);
-    res
+    return res
       .status(500)
       .json({ error: "Error al crear evaluación en la base de datos." });
   }
 };
 
-// 2. OBTENER EVALUACIÓN PÚBLICA
 const obtenerParaResolver = async (req, res) => {
   try {
     const { id } = req.params;
@@ -72,7 +113,17 @@ const obtenerParaResolver = async (req, res) => {
       where: { id_evaluacion: parseInt(id) },
       include: {
         capacitacion: {
-          select: { tema_principal: true, expositor_nombre: true },
+          select: {
+            tema_principal: true,
+            expositor_nombre: true,
+            empresa: {
+              select: {
+                nombre: true,
+                logo_url: true,
+                color_principal: true,
+              },
+            },
+          },
         },
         preguntas: {
           include: {
@@ -84,8 +135,9 @@ const obtenerParaResolver = async (req, res) => {
       },
     });
 
-    if (!evaluacion)
+    if (!evaluacion) {
       return res.status(404).json({ error: "Evaluación no encontrada" });
+    }
 
     if (!evaluacion.estado) {
       return res
@@ -93,41 +145,35 @@ const obtenerParaResolver = async (req, res) => {
         .json({ error: "El examen ha sido cerrado por el instructor." });
     }
 
-    if (
-      evaluacion.fecha_cierre &&
-      new Date() > new Date(evaluacion.fecha_cierre)
-    ) {
+    if (evaluacion.fecha_cierre && new Date() > new Date(evaluacion.fecha_cierre)) {
       return res
         .status(400)
         .json({ error: "El tiempo para responder este examen ha terminado." });
     }
 
-    const evaluacionRandom = { ...evaluacion };
-    evaluacionRandom.preguntas = shuffleArray(evaluacionRandom.preguntas);
-    evaluacionRandom.preguntas.forEach((p) => {
-      p.opciones = shuffleArray(p.opciones);
-    });
+    const evaluacionRandom = {
+      ...evaluacion,
+      preguntas: shuffleArray(evaluacion.preguntas).map((p) => ({
+        ...p,
+        opciones: shuffleArray(p.opciones),
+      })),
+    };
 
-    res.json(evaluacionRandom);
+    return res.json(evaluacionRandom);
   } catch (error) {
     console.error("Error en obtenerParaResolver:", error);
-    res.status(500).json({ error: "Error al cargar examen" });
+    return res.status(500).json({ error: "Error al cargar examen" });
   }
 };
 
-// 3. REGISTRAR INTENTO
 const registrarIntento = async (req, res) => {
   try {
     const { id_evaluacion, dni, nombre, respuestas } = req.body;
+    const dniLimpio = String(dni || "").trim();
+    const nombreLimpio = String(nombre || "").trim();
 
-    const intentoPrevio = await prisma.intentoEvaluacion.findFirst({
-      where: { id_evaluacion: parseInt(id_evaluacion), dni_trabajador: dni },
-    });
-
-    if (intentoPrevio) {
-      return res
-        .status(400)
-        .json({ error: "⚠️ Ya has respondido este examen anteriormente." });
+    if (!id_evaluacion || !dniLimpio || !nombreLimpio) {
+      return res.status(400).json({ error: "DNI y nombre completo son obligatorios." });
     }
 
     const evaluacion = await prisma.evaluacion.findUnique({
@@ -135,12 +181,40 @@ const registrarIntento = async (req, res) => {
       include: { preguntas: { include: { opciones: true } } },
     });
 
+    if (!evaluacion) {
+      return res.status(404).json({ error: "Evaluación no encontrada." });
+    }
+
+    if (!evaluacion.estado) {
+      return res.status(400).json({ error: "El examen ya se encuentra cerrado." });
+    }
+
+    if (evaluacion.fecha_cierre && new Date() > new Date(evaluacion.fecha_cierre)) {
+      return res
+        .status(400)
+        .json({ error: "El tiempo límite para enviar este examen ha vencido." });
+    }
+
+    const intentoPrevio = await prisma.intentoEvaluacion.findFirst({
+      where: {
+        id_evaluacion: parseInt(id_evaluacion),
+        dni_trabajador: dniLimpio,
+      },
+    });
+
+    if (intentoPrevio) {
+      return res
+        .status(400)
+        .json({ error: "Ya has respondido este examen anteriormente." });
+    }
+
     let notaBruta = 0;
     let puntajeMaximoPosible = 0;
+    const mapaRespuestas = respuestas || {};
 
     evaluacion.preguntas.forEach((pregunta) => {
       puntajeMaximoPosible += pregunta.puntos;
-      const opcionElegidaId = respuestas[pregunta.id_pregunta];
+      const opcionElegidaId = mapaRespuestas[pregunta.id_pregunta];
 
       if (opcionElegidaId) {
         const opcionCorrecta = pregunta.opciones.find((o) => o.es_correcta);
@@ -153,24 +227,24 @@ const registrarIntento = async (req, res) => {
       }
     });
 
-    let notaEnBase20 = 0;
-    if (puntajeMaximoPosible > 0) {
-      notaEnBase20 = Math.round((notaBruta / puntajeMaximoPosible) * 20);
-    }
+    const notaEnBase20 =
+      puntajeMaximoPosible > 0
+        ? Math.round((notaBruta / puntajeMaximoPosible) * 20)
+        : 0;
 
     const estaAprobado = notaEnBase20 >= 13;
 
     await prisma.intentoEvaluacion.create({
       data: {
         id_evaluacion: parseInt(id_evaluacion),
-        dni_trabajador: dni,
-        nombre_completo: nombre,
+        dni_trabajador: dniLimpio,
+        nombre_completo: nombreLimpio,
         nota: notaEnBase20,
-        respuestas_json: JSON.stringify(respuestas),
+        respuestas_json: JSON.stringify(mapaRespuestas),
       },
     });
 
-    res.json({
+    return res.json({
       message: "Examen enviado",
       nota: notaEnBase20,
       maximo: 20,
@@ -178,42 +252,63 @@ const registrarIntento = async (req, res) => {
     });
   } catch (error) {
     console.error("Error en registrarIntento:", error);
-    res.status(500).json({ error: "Error al calificar el examen" });
+    return res.status(500).json({ error: "Error al calificar el examen" });
   }
 };
 
-// 4. OBTENER RESULTADOS
 const obtenerResultados = async (req, res) => {
   try {
     const { id } = req.params;
+    const acceso = await validarAccesoEvaluacion(id, req.user);
+    if (!acceso.ok) {
+      return res.status(acceso.status).json({ error: acceso.error });
+    }
+
     const intentos = await prisma.intentoEvaluacion.findMany({
       where: { id_evaluacion: parseInt(id) },
       orderBy: { nota: "desc" },
     });
-    res.json(intentos);
+    return res.json(intentos);
   } catch (error) {
-    res.status(500).json({ error: "Error cargando resultados" });
+    console.error("Error en obtenerResultados:", error);
+    return res.status(500).json({ error: "Error cargando resultados" });
   }
 };
 
-// 5. ELIMINAR EVALUACIÓN
 const eliminarEvaluacion = async (req, res) => {
   try {
+    if (normalizarRol(req.user?.rol) === ROLES.AUDITOR) {
+      return res.status(403).json({ error: "Los auditores no pueden eliminar evaluaciones" });
+    }
+
     const { id } = req.params;
+    const acceso = await validarAccesoEvaluacion(id, req.user);
+    if (!acceso.ok) {
+      return res.status(acceso.status).json({ error: acceso.error });
+    }
+
     await prisma.evaluacion.delete({ where: { id_evaluacion: parseInt(id) } });
-    res.json({ message: "Evaluación eliminada" });
+    return res.json({ message: "Evaluación eliminada" });
   } catch (error) {
-    res.status(500).json({ error: "Error al eliminar" });
+    console.error("Error en eliminarEvaluacion:", error);
+    return res.status(500).json({ error: "Error al eliminar" });
   }
 };
 
-// 6. EDITAR EVALUACIÓN (A prueba de balas)
 const editarEvaluacion = async (req, res) => {
   try {
-    const { id } = req.params;
-    const { tipo, titulo, preguntas, minutos_duracion } = req.body;
+    if (normalizarRol(req.user?.rol) === ROLES.AUDITOR) {
+      return res.status(403).json({ error: "Los auditores no pueden editar evaluaciones" });
+    }
 
-    let datosActualizar = { tipo, titulo };
+    const { id } = req.params;
+    const acceso = await validarAccesoEvaluacion(id, req.user);
+    if (!acceso.ok) {
+      return res.status(acceso.status).json({ error: acceso.error });
+    }
+
+    const { tipo, titulo, preguntas, minutos_duracion } = req.body;
+    const datosActualizar = { tipo, titulo };
 
     if (minutos_duracion !== undefined && minutos_duracion !== "") {
       const min = parseInt(minutos_duracion);
@@ -239,12 +334,10 @@ const editarEvaluacion = async (req, res) => {
           data: {
             id_evaluacion: parseInt(id),
             enunciado: p.enunciado,
-            // 🟢 FIX: Forzamos a que sea un Número
             puntos: parseInt(p.puntos) || 4,
             opciones: {
               create: p.opciones.map((o) => ({
                 texto: o.texto,
-                // 🟢 FIX: Forzamos a que sea un Booleano real
                 es_correcta: o.es_correcta === true || o.es_correcta === "true",
               })),
             },
@@ -253,38 +346,73 @@ const editarEvaluacion = async (req, res) => {
       }
     });
 
-    res.json({ message: "Evaluación actualizada correctamente" });
+    return res.json({ message: "Evaluación actualizada correctamente" });
   } catch (error) {
     console.error("Error en editarEvaluacion:", error);
-    res.status(500).json({ error: "Error al editar la evaluación." });
+    return res.status(500).json({ error: "Error al editar la evaluación." });
   }
 };
 
-// 7. ELIMINAR INTENTO
 const eliminarIntento = async (req, res) => {
   try {
+    if (normalizarRol(req.user?.rol) === ROLES.AUDITOR) {
+      return res.status(403).json({ error: "Los auditores no pueden eliminar intentos" });
+    }
+
     const { id } = req.params;
+    const intento = await prisma.intentoEvaluacion.findUnique({
+      where: { id_intento: parseInt(id) },
+      include: {
+        evaluacion: {
+          include: {
+            capacitacion: { select: { id_empresa: true } },
+          },
+        },
+      },
+    });
+
+    if (!intento) {
+      return res.status(404).json({ error: "Intento no encontrado" });
+    }
+
+    if (
+      !esPlataforma(req.user?.rol) &&
+      intento.evaluacion?.capacitacion?.id_empresa !== req.user?.id_empresa
+    ) {
+      return res.status(403).json({ error: "No tienes acceso a este registro" });
+    }
+
     await prisma.intentoEvaluacion.delete({
       where: { id_intento: parseInt(id) },
     });
-    res.json({ message: "Intento eliminado" });
+    return res.json({ message: "Intento eliminado" });
   } catch (error) {
-    res.status(500).json({ error: "Error al eliminar intento" });
+    console.error("Error en eliminarIntento:", error);
+    return res.status(500).json({ error: "Error al eliminar intento" });
   }
 };
 
-// 8. CAMBIAR ESTADO
 const toggleEstado = async (req, res) => {
   try {
+    if (normalizarRol(req.user?.rol) === ROLES.AUDITOR) {
+      return res.status(403).json({ error: "Los auditores no pueden cambiar el estado" });
+    }
+
     const { id } = req.params;
+    const acceso = await validarAccesoEvaluacion(id, req.user);
+    if (!acceso.ok) {
+      return res.status(acceso.status).json({ error: acceso.error });
+    }
+
     const { estado } = req.body;
     await prisma.evaluacion.update({
       where: { id_evaluacion: parseInt(id) },
-      data: { estado: estado },
+      data: { estado: Boolean(estado) },
     });
-    res.json({ message: `Examen ${estado ? "Abierto" : "Cerrado"}` });
+    return res.json({ message: `Examen ${estado ? "Abierto" : "Cerrado"}` });
   } catch (error) {
-    res.status(500).json({ error: "Error al cambiar estado" });
+    console.error("Error en toggleEstado:", error);
+    return res.status(500).json({ error: "Error al cambiar estado" });
   }
 };
 

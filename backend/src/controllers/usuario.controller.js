@@ -1,4 +1,3 @@
-
 const prisma = require("../utils/db");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
@@ -38,13 +37,6 @@ const login = async (req, res) => {
       return res.status(401).json({ error: "Credenciales inválidas" });
     }
 
-    if (!userEncontrado.estado) {
-      logger.warn(`Cuenta desactivada: ${identificador}`);
-      return res.status(403).json({
-        error: "Tu cuenta se encuentra desactivada. Contacta al administrador.",
-      });
-    }
-
     if (userEncontrado.id_empresa) {
       const empresa = await prisma.empresa.findUnique({
         where: { id_empresa: userEncontrado.id_empresa },
@@ -52,12 +44,20 @@ const login = async (req, res) => {
 
       if (empresa && !empresa.estado) {
         logger.warn(
-          `Intento de acceso bloqueado: Empresa suspendida para ${identificador}`,
+          `Intento de acceso bloqueado: Empresa inactiva o pendiente para ${identificador}`,
         );
         return res.status(403).json({
-          error: "Su empresa se encuentra suspendida. Contacte a soporte.",
+          error:
+            "Tu empresa está pendiente de aprobación por soporte o se encuentra suspendida.",
         });
       }
+    }
+
+    if (!userEncontrado.estado) {
+      logger.warn(`Cuenta desactivada: ${identificador}`);
+      return res.status(403).json({
+        error: "Tu cuenta se encuentra desactivada. Contacta al administrador.",
+      });
     }
 
     const token = jwt.sign(

@@ -329,7 +329,7 @@ const registroPublico = async (req, res) => {
         <p style="font-size: 12px; font-weight: bold; letter-spacing: 0.15em; color: #2563eb; text-transform: uppercase; margin: 0 0 8px;">DOSKILLS · VERIFICACIÓN DE CUENTA</p>
         <h2 style="margin: 0 0 12px; font-size: 22px;">Confirma tu correo corporativo</h2>
         <p style="font-size: 14px; color: #475569; line-height: 1.5;">
-          Hola <strong>${nombres || "Administrador"}</strong>, estás registrando a <strong>${razonSocial.trim()}</strong> en DoSkills. Usa el siguiente código de 4 dígitos para activar tu entorno:
+          Hola <strong>${nombres || "Administrador"}</strong>, estás registrando a <strong>${razonSocial.trim()}</strong> en DoSkills. Usa el siguiente código de 4 dígitos para confirmar tu solicitud:
         </p>
         <div style="margin: 24px 0; padding: 18px; background-color: #f8fafc; border: 1px solid #cbd5e1; border-radius: 12px; text-align: center;">
           <span style="font-family: monospace; font-size: 32px; font-weight: bold; letter-spacing: 0.35em; color: #0f172a;">${codigoOtp}</span>
@@ -433,7 +433,7 @@ const confirmarRegistro = async (req, res) => {
           actividad_economica: (actividadNombre || ciiuActividad || "Actividad General").slice(0, 50),
           codigo_formato: "FOR-SST-001",
           revision_actual: "01",
-          estado: true,
+          estado: false,
         },
       });
 
@@ -461,53 +461,82 @@ const confirmarRegistro = async (req, res) => {
           contrasena: claveHash,
           rol: ROLES.ADMINISTRADOR,
           id_sede: sedePrincipal.id_sede,
-          estado: true,
+          solicita_reset: true,
+          estado: false,
         },
       });
 
       return { nuevaEmpresa, sedePrincipal, adminUsuario };
     });
 
-    const token = jwt.sign(
-      {
-        id_usuario: resultado.adminUsuario.id_usuario,
-        id_empresa: resultado.nuevaEmpresa.id_empresa,
-        rol: resultado.adminUsuario.rol,
-        usuario: resultado.adminUsuario.usuario,
-        email: resultado.adminUsuario.email,
-        id_sede: resultado.sedePrincipal.id_sede,
-      },
-      process.env.JWT_SECRET || "secret_key",
-      { expiresIn: "12h" },
-    );
-
-    res.cookie("token", token, {
-      httpOnly: true,
-      sameSite: "lax",
-      maxAge: 12 * 60 * 60 * 1000,
-    });
-
     return res.status(201).json({
-      message: "Empresa y administrador registrados correctamente.",
-      token,
+      message: "Solicitud verificada. Tu empresa quedó pendiente de aprobación por soporte.",
+      pendienteAprobacion: true,
       credenciales: {
         usuario: resultado.adminUsuario.usuario,
         correo: resultado.adminUsuario.email,
         claveTemporal,
       },
       empresa: resultado.nuevaEmpresa,
-      user: {
-        id_usuario: resultado.adminUsuario.id_usuario,
-        id_empresa: resultado.nuevaEmpresa.id_empresa,
-        nombre: resultado.adminUsuario.nombre,
-        apellidos: resultado.adminUsuario.apellidos,
-        rol: resultado.adminUsuario.rol,
-        email: resultado.adminUsuario.email,
-      },
     });
   } catch (error) {
     console.error("Error en confirmarRegistro:", error);
     return res.status(500).json({ error: "No se pudo completar el registro en la base de datos." });
+  }
+};
+
+const cambiarClavePropia = async (req, res) => {
+  try {
+    const id_usuario = req.user?.id_usuario || req.user?.id;
+    const { claveActual, nuevaClave } = req.body;
+
+    if (!id_usuario) {
+      return res.status(401).json({ error: "Sesión no válida." });
+    }
+
+    if (!claveActual || !nuevaClave) {
+      return res.status(400).json({ error: "Debes completar todos los campos." });
+    }
+
+    if (String(nuevaClave).length < 6) {
+      return res.status(400).json({
+        error: "La nueva contraseña debe tener al menos 6 caracteres.",
+      });
+    }
+
+    if (claveActual === nuevaClave) {
+      return res.status(400).json({
+        error: "La nueva contraseña debe ser diferente a la actual.",
+      });
+    }
+
+    const user = await prisma.usuarios.findUnique({
+      where: { id_usuario: Number(id_usuario) },
+    });
+
+    if (!user) {
+      return res.status(404).json({ error: "Usuario no encontrado." });
+    }
+
+    const claveValida = await bcrypt.compare(String(claveActual), user.contrasena);
+    if (!claveValida) {
+      return res.status(400).json({ error: "La contraseña actual es incorrecta." });
+    }
+
+    const salt = await bcrypt.genSalt(10);
+    const hash = await bcrypt.hash(String(nuevaClave), salt);
+
+    await prisma.usuarios.update({
+      where: { id_usuario: user.id_usuario },
+      data: {
+        contrasena: hash,
+      },
+    });
+
+    return res.json({ message: "Contraseña actualizada con éxito." });
+  } catch (error) {
+    console.error("Error en cambiarClavePropia:", error);
+    return res.status(500).json({ error: "No se pudo actualizar la contraseña." });
   }
 };
 
@@ -518,4 +547,5 @@ module.exports = {
   verificarToken,
   registroPublico,
   confirmarRegistro,
+  cambiarClavePropia,
 };

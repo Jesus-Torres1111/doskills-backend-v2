@@ -173,14 +173,16 @@ model trabajadores {
 }
 
 model solicitudes_contacto {
-  id_solicitud Int      @id @default(autoincrement())
-  nombre       String   @db.VarChar(100)
-  empresa      String   @db.VarChar(100)
-  email        String   @db.VarChar(150)
-  telefono     String   @db.VarChar(30)
-  mensaje      String   @db.Text
-  fecha_envio  DateTime @default(now())
-  estado       String   @default("Pendiente")
+  id_solicitud   Int       @id @default(autoincrement())
+  nombre         String    @db.VarChar(100)
+  empresa        String?   @db.VarChar(150)
+  email          String    @db.VarChar(150)
+  telefono       String?   @db.VarChar(30)
+  mensaje        String?   @db.Text
+  fecha_envio    DateTime  @default(now())
+  estado         String    @default("Pendiente") @db.VarChar(30)
+  fecha_atencion DateTime?
+  atendido_por   String?   @db.VarChar(120)
 }
 
 model alcance {

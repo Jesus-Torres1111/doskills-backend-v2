@@ -1,4 +1,4 @@
-// backend/src/config/firebase.js
+
 const admin = require("firebase-admin");
 require("dotenv").config();
 
@@ -17,7 +17,6 @@ try {
     privateKey: privateKey,
   };
 
-  // Solo inicializa si las credenciales existen en el .env
   if (serviceAccount.projectId && serviceAccount.privateKey) {
     admin.initializeApp({
       credential: admin.credential.cert(serviceAccount),
